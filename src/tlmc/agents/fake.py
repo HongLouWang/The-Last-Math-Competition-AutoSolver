@@ -15,9 +15,9 @@ def ok_result(agent: str, session_id: str = "sess_fake", text: str = "") -> Agen
 
 
 def fail_result(agent: str, kind: FailureKind, code: str | None = None,
-                reset_at: datetime | None = None) -> AgentResult:
+                reset_at: datetime | None = None, session_id: str | None = "sess_fake") -> AgentResult:
     now = utcnow()
-    return AgentResult(agent, [agent], 1, "sess_fake", kind, code, reset_at, "", now, now)
+    return AgentResult(agent, [agent], 1, session_id, kind, code, reset_at, "", now, now)
 
 
 class FakeAgentRunner:

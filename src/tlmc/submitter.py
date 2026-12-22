@@ -165,7 +165,12 @@ class PrSubmitter:
                 copy_submission(ws / "submission", active_mirror.path / rel)
                 sha = active_mirror.commit_all(f"Add submission for conjecture {problem_id} ({kind})",
                                                f"{gid} <{gid}@users.noreply.github.com>")
-                self._retry("push", lambda: active_mirror.push(branch, fork_repo=fork))
+                push_fn = (
+                    (lambda: active_mirror.push(branch, fork_repo=fork))
+                    if fork != getattr(active_mirror, "fork_repo", fork)
+                    else (lambda: active_mirror.push(branch))
+                )
+                self._retry("push", push_fn)
             existing = self._own_open_pr(active_gh, settings.upstream_repo, gid, branch)
             if existing is not None:
                 number, url = int(existing["number"]), existing.get("url") or ""

@@ -116,7 +116,7 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
             if req.role == "reviewer":
                 return ok_result(lease.provider, session_id="conv_rev1", text=REJECT_VERDICT)
             return fail_result(lease.provider, FailureKind.quota, code="codex_quota",
-                               reset_at=utcnow() + timedelta(hours=2))
+                               reset_at=utcnow() + timedelta(hours=2), session_id="thr_round1")
         return FakeAgentRunner(lease.provider, [step])
 
     deps = WorkerDeps(
