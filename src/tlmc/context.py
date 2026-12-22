@@ -33,7 +33,7 @@ def build_context() -> AppContext:
         settings=settings,
         secrets=secrets,
         engine=make_engine(secrets.pg_url.get_secret_value()),
-        redis_state=RedisState(redis.Redis.from_url(secrets.redis_url.get_secret_value())),
+        redis_state=RedisState(redis.Redis.from_url(secrets.redis_url.get_secret_value(), socket_timeout=30, socket_connect_timeout=10, health_check_interval=30)),
         gh=GhClient(token),
         mirror=GitMirror(mirror_dir(), settings.fork_repo, settings.upstream_repo, token),
     )
