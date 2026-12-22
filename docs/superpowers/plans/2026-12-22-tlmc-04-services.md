@@ -1669,7 +1669,7 @@ def _unscored() -> Select:
     return select(Problem.id).where(
         Problem.upstream_status == UpstreamStatus.open,
         Problem.local_status == LocalStatus.available,
-        Problem.foreign_open_prs == cast("[]", JSONB),
+        func.jsonb_array_length(Problem.foreign_open_prs) == 0,
         Problem.triage_score.is_(None),
     )
 

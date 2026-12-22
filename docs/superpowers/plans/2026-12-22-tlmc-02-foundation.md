@@ -1148,8 +1148,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import cast, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from tlmc.db.models import Event, Problem, Task
@@ -1237,7 +1236,7 @@ def select_candidates(s: Session, limit: int, order: Literal["triage", "id"]) ->
     q = select(Problem.id).where(
         Problem.upstream_status == UpstreamStatus.open,
         Problem.local_status == LocalStatus.available,
-        Problem.foreign_open_prs == cast("[]", JSONB),
+        func.jsonb_array_length(Problem.foreign_open_prs) == 0,
     )
     if order == "triage":
         q = q.order_by(Problem.triage_score.desc().nulls_last(), Problem.id)
