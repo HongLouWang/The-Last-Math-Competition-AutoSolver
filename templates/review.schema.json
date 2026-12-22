@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "pass": {"type": "boolean"},
+    "compiled": {"type": "boolean"},
+    "semantic_match": {"type": "boolean"},
+    "format_ok": {"type": "boolean"},
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {"type": "string", "enum": ["blocker", "major", "minor"]},
+          "location": {"type": "string"},
+          "description": {"type": "string"},
+          "fix_hint": {"type": "string"}
+        },
+        "required": ["severity", "location", "description", "fix_hint"]
+      }
+    },
+    "summary": {"type": "string"}
+  },
+  "required": ["pass", "compiled", "semantic_match", "format_ok", "issues", "summary"]
+}
