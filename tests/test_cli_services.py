@@ -1,0 +1,35 @@
+import fakeredis
+import pytest
+from typer.testing import CliRunner
+
+import tlmc.cli as cli
+from tests.helpers import ready_task, seed_problems
+from tlmc.config import load_settings, repo_root
+from tlmc.context import AppContext
+from tlmc.db.models import Task
+from tlmc.db.session import session_scope
+from tlmc.redis_state import RedisState
+
+
+def test_service_commands_are_registered():
+    r = CliRunner()
+    out = r.invoke(cli.app, ["run", "--help"])
+    assert out.exit_code == 0
+    for name in ("scheduler", "resumer", "pr-tracker", "archiver"):
+        assert name in out.stdout
+    assert "submit" in r.invoke(cli.app, ["--help"]).stdout
+
+
+@pytest.mark.integration
+def test_submit_approves_and_spawns_worker(engine, tmp_path, monkeypatch):
+    seed_problems(engine, ["00000000001"])
+    tid = ready_task(engine, tmp_path, "00000000001")
+    settings = load_settings(repo_root() / "config.json").model_copy(update={"dry_run": False})
+    c = AppContext(settings, None, engine, RedisState(fakeredis.FakeRedis()), None, None)
+    monkeypatch.setattr(cli, "build_context", lambda: c)
+    spawned = []
+    monkeypatch.setattr("tlmc.services.procs.Spawner.spawn_worker", lambda self, t: spawned.append(t) or 4242)
+    out = CliRunner().invoke(cli.app, ["submit", str(tid)])
+    assert out.exit_code == 0 and spawned == [str(tid)]
+    with session_scope(engine) as s:
+        assert s.get(Task, tid).submit_approved is True

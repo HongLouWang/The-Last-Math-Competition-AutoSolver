@@ -213,5 +213,130 @@ def ctx_files(task_id: str) -> None:
         typer.echo("no archived files")
 
 
+@app.command("submit")
+def submit(task_id: str) -> None:
+    """Approve a READY_TO_SUBMIT task for submission (submit.mode = manual) and start its worker."""
+    import uuid
+
+    from tlmc.services.procs import Spawner
+    from tlmc.states import TaskState
+
+    c = build_context()
+    with session_scope(c.engine) as s:
+        t = s.get(Task, uuid.UUID(task_id))
+        if t is None:
+            typer.echo(f"task {task_id} not found")
+            raise typer.Exit(code=1)
+        if t.state != TaskState.READY_TO_SUBMIT:
+            typer.echo(f"task {task_id} is {t.state}, not READY_TO_SUBMIT")
+            raise typer.Exit(code=1)
+        t.submit_approved, t.resume_after = True, None
+    if c.settings.dry_run:
+        typer.echo("approval recorded; dry_run is true, so nothing will be pushed")
+        return
+    if c.redis_state.is_alive(task_id):
+        typer.echo("approval recorded; the task's worker is already running")
+        return
+    pid = Spawner().spawn_worker(task_id)
+    typer.echo(f"approval recorded; worker started (pid {pid})")
+
+
+@app.command("triage-batch", hidden=True)
+def triage_batch() -> None:
+    """Run one triage batch (spawned by the scheduler)."""
+    import os
+
+    from tlmc.agents.zcode import ZCodeRunner
+    from tlmc.config import load_settings
+    from tlmc.paths import var_dir
+    from tlmc.triage import run_triage_batch
+    from tlmc.wiring import build_quota_gate
+
+    c = build_context()
+    owner = f"triage:{os.getpid()}"
+    if not c.redis_state.acquire_lock("triage", owner, 5 * 3600):
+        typer.echo("another triage batch is running")
+        return
+    try:
+        if not build_quota_gate(c).check("glm").ok:
+            typer.echo("GLM quota below threshold; skipping triage")
+            return
+        s = load_settings()
+        runner = ZCodeRunner(s.prover, reasoning_level=s.triage.reasoning_level)
+        typer.echo(f"triaged {run_triage_batch(c.engine, runner, s, c.redis_state, var_dir() / 'triage')} problems")
+    finally:
+        c.redis_state.release_lock("triage", owner)
+
+
+run_app = typer.Typer(help="Long-running services (supervisord entry points)")
+app.add_typer(run_app, name="run")
+
+
+def _service_setup():
+    import logging
+    import threading
+
+    from tlmc.services.loop import install_stop_handlers
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    stop = threading.Event()
+    install_stop_handlers(stop)
+    return build_context(), stop
+
+
+@run_app.command("scheduler")
+def run_scheduler_cmd() -> None:
+    from tlmc.services.runtime import build_scheduler, build_spawner
+    from tlmc.services.scheduler import run_scheduler
+
+    ctx, stop = _service_setup()
+    run_scheduler(build_scheduler(ctx, build_spawner()), stop)
+
+
+@run_app.command("resumer")
+def run_resumer_cmd() -> None:
+    import logging
+
+    from tlmc.config import load_settings
+    from tlmc.services.loop import run_loop
+    from tlmc.services.runtime import build_resumer, build_spawner
+
+    ctx, stop = _service_setup()
+    spawner = build_spawner()
+    resumer = build_resumer(ctx, spawner)
+    log = logging.getLogger("tlmc.resumer")
+
+    def tick() -> None:
+        rep = resumer.tick()
+        spawner.reap()
+        if any(rep.values()):
+            log.info("resumer tick: %s", rep)
+
+    run_loop("resumer", tick, lambda: load_settings().resumer.interval_seconds, stop)
+
+
+@run_app.command("pr-tracker")
+def run_pr_tracker_cmd() -> None:
+    from tlmc.config import load_settings
+    from tlmc.services.loop import run_loop
+    from tlmc.services.pr_tracker import poll_once
+
+    ctx, stop = _service_setup()
+    run_loop("pr-tracker", lambda: poll_once(ctx.engine, ctx.gh, load_settings().upstream_repo),
+             lambda: load_settings().pr_tracker.poll_minutes * 60, stop)
+
+
+@run_app.command("archiver")
+def run_archiver_cmd() -> None:
+    from tlmc.archiver.service import archiver_tick, backfill
+    from tlmc.services.loop import run_loop
+    from tlmc.services.runtime import archive_roots
+
+    ctx, stop = _service_setup()
+    roots = archive_roots()
+    backfill(ctx.engine, ctx.redis_state)
+    run_loop("archiver", lambda: archiver_tick(ctx.engine, ctx.redis_state, roots), lambda: 0, stop)
+
+
 if __name__ == "__main__":
     app()

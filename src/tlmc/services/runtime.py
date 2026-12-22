@@ -1,0 +1,39 @@
+"""Builds the real services from an AppContext."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from tlmc.agents.agy import AGY_HOME
+from tlmc.agents.zcode import ZCODE_HOME
+from tlmc.archiver.service import ArchiveRoots
+from tlmc.config import load_settings
+from tlmc.context import AppContext
+from tlmc.paths import archive_dir
+from tlmc.services.procs import Spawner
+from tlmc.services.resumer import Resumer, ResumerDeps
+from tlmc.services.scheduler import Scheduler, SchedulerDeps
+from tlmc.sync.run import run_sync
+from tlmc.wiring import build_quota_gate
+
+
+def build_spawner() -> Spawner:
+    return Spawner()
+
+
+def make_sync_fn(ctx: AppContext) -> Callable[[], object]:
+    return lambda: run_sync(ctx.engine, load_settings(), ctx.mirror, ctx.gh)
+
+
+def build_scheduler(ctx: AppContext, spawner: Spawner) -> Scheduler:
+    return Scheduler(SchedulerDeps(engine=ctx.engine, settings_fn=load_settings, redis_state=ctx.redis_state,
+                                   quota=build_quota_gate(ctx), sync_fn=make_sync_fn(ctx), spawner=spawner))
+
+
+def build_resumer(ctx: AppContext, spawner: Spawner) -> Resumer:
+    return Resumer(ResumerDeps(engine=ctx.engine, settings_fn=load_settings, redis_state=ctx.redis_state,
+                               quota=build_quota_gate(ctx), spawner=spawner))
+
+
+def archive_roots() -> ArchiveRoots:
+    return ArchiveRoots(archive=archive_dir(), zcode_cli=ZCODE_HOME / "cli", agy_home=AGY_HOME)

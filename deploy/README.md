@@ -10,3 +10,13 @@ Container compose dir on the host: `/opt/the-last-math-competition-autoresolver/
 4. Copy secrets (never via git): `scp -P 2208 SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json`
    then `chmod 600` it inside the container.
 5. `tlmc db upgrade` then `tlmc sync`.
+
+## Services (Plan 3)
+
+1. Insert `deploy/entrypoint.snippet.sh` into the host `entrypoint.sh` (before the final `exec`)
+   and add `init: true` to the service in `docker-compose.yml` so orphaned workers are reaped.
+2. `docker compose up -d` (the image must contain `supervisor`, `gh`, `psql` and `zstd`).
+3. Without a restart, start the services by hand inside the container:
+   `mkdir -p /The-Last-Math-Competition-AutoResolver/var/logs && supervisord -c /The-Last-Math-Competition-AutoResolver/deploy/supervisord.conf`
+4. Control: `supervisorctl -c /The-Last-Math-Competition-AutoResolver/deploy/supervisord.conf status|restart tlmc:*`.
+   Restarting services does not stop running workers.
