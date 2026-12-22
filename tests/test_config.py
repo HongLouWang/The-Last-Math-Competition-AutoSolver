@@ -1,0 +1,59 @@
+import json
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from tlmc.config import load_secrets, load_settings, repo_root
+
+
+def test_repo_config_json_loads_with_spec_defaults():
+    s = load_settings(repo_root() / "config.json")
+    assert s.max_parallel == 8
+    assert s.review.max_rounds == 30
+    assert s.prover.timeout_hours == 48
+    assert s.reviewer.timeout_hours == 6
+    assert s.reviewer.model == "gemini-4-carbon-high" and s.reviewer.effort is None
+    assert s.quota.weekly_min == 0.05
+    assert s.quota.five_hour_min == 0.10
+    assert s.submit.recheck_upstream is True
+    assert s.review.mode == "layered_with_prior"
+    assert s.lean.mathlib_tag == "v4.37.1"
+
+
+def test_unknown_key_is_rejected(tmp_path: Path):
+    data = json.loads((repo_root() / "config.json").read_text())
+    data["max_paralel"] = 3
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(data))
+    with pytest.raises(ValidationError):
+        load_settings(p)
+
+
+def test_secrets_are_masked(tmp_path: Path):
+    p = tmp_path / "sk.json"
+    p.write_text(json.dumps({
+        "pg_url": "postgresql://u:pw@h:5433/db",
+        "redis_url": "redis://:pw@127.0.0.1:6384/5",
+        "github_token": "ghp_secret",
+        "unrelated_key": "ignored",
+    }))
+    sec = load_secrets(p)
+    assert sec.github_token.get_secret_value() == "ghp_secret"
+    assert "ghp_secret" not in repr(sec)
+    assert sec.zai_oauth_token is None
+
+
+def test_secrets_derived_from_shared_layout(tmp_path: Path):
+    p = tmp_path / "sk.json"
+    p.write_text(json.dumps({
+        "rsi_the_last_math_competition_postgres": {"host_url": "postgresql://u:pw@h:5433/db"},
+        "personal_assistant_redis": {"host_url": "redis://:pw@127.0.0.1:6384/0"},
+        "ZAI_API_KEY": "zkey",
+    }))
+    sec = load_secrets(p)
+    assert sec.pg_url.get_secret_value() == "postgresql://u:pw@h:5433/db"
+    assert sec.redis_url.get_secret_value() == "redis://:pw@127.0.0.1:6384/5"
+    assert sec.zai_oauth_token.get_secret_value() == "zkey"
+    assert sec.github_token is None
+    assert "pw" not in repr(sec)

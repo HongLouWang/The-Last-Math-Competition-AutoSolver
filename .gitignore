@@ -224,8 +224,10 @@ __marimo__/
 
 /net-commander
 
-# AutoResolver secrets (DB/Redis URLs, GitHub token, z.ai OAuth token). Never commit.
-/SK/
+# AutoResolver secrets (DB/Redis URLs, GitHub token, z.ai API key). Never commit anything
+# in SK/ except the documented example file.
+/SK/*
+!/SK/sk.json.example
 
 # AutoResolver runtime state: upstream mirror, task workspaces, review sandboxes, context archives.
 /var/
