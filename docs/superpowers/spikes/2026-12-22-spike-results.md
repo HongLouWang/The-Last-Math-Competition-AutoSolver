@@ -59,16 +59,31 @@ Decision: `reviewer.model = "gemini-4-carbon-high"`, `reviewer.effort = null` (f
 > and should read `structured_output` first.
 
 ## S5 — Lean toolchain / Mathlib pin and template reuse
+
+- Newest Mathlib release tag: `v4.37.1` (then 4.37.0, 4.36.0). Toolchain `leanprover/lean4:v4.37.1`.
+- Template (`lake update && lake exe cache get && lake build`): cache restored 9211 oleans,
+  build completed in ~71 s; `.lake` is 7.6 GB.
+- Reuse (`cp -al template/.lake/packages proj/.lake/packages`, new `Main.lean` with
+  `import Mathlib` + a `norm_num` theorem): build completed in ~70 s wall (most of it is
+  loading Mathlib oleans, ~5 s CPU). Hard links share the 7.6 GB (`du` counts it once per
+  tree; extra disk per run is small). `cp -al` needs the same filesystem: `var/` holds both
+  the template and the runs.
+- Lean warns that Mathlib "is designed for use with the module system"; harmless, but the
+  checker must not treat warnings as failures except `sorry`/errors.
+
+Decision: `lean.toolchain = "leanprover/lean4:v4.37.1"`, `lean.mathlib_tag = "v4.37.1"`.
+Per-check budget: assume ~70 s fixed overhead per `lake build` (relevant for
+`lean.build_semaphore`).
 ## Decisions summary
 
 | Key | Value |
 |---|---|
-| `prover.model` | |
-| `prover.reasoning_level` | |
-| `prover.session_db_per_task` | |
-| `quota.glm_auth_header` | |
-| `reviewer.model` | |
-| `reviewer.effort` | |
-| `reviewer.isolated_project` | |
-| `lean.toolchain` | |
-| `lean.mathlib_tag` | |
+| `prover.model` | `GLM-5.4` |
+| `prover.reasoning_level` | `max` |
+| `prover.session_db_per_task` | `false` |
+| `quota.glm_auth_header` | PENDING (S2 blocked on SK/sk.json) |
+| `reviewer.model` | `gemini-4-carbon-high` |
+| `reviewer.effort` | `null` (flag omitted) |
+| `reviewer.isolated_project` | `true` |
+| `lean.toolchain` | `leanprover/lean4:v4.37.1` |
+| `lean.mathlib_tag` | `v4.37.1` |
