@@ -62,7 +62,14 @@ def link_packages(dst: Path, template: Path) -> None:
     if target.exists():
         shutil.rmtree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["cp", "-al", str(template / ".lake" / "packages"), str(target)], check=True)
+    src = str(template / ".lake" / "packages")
+    try:
+        subprocess.run(["cp", "-al", src, str(target)], check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        # Hard links need the same filesystem; fall back to a real copy.
+        if target.exists():
+            shutil.rmtree(target)
+        subprocess.run(["cp", "-a", src, str(target)], check=True)
 
 
 def instantiate_lean_project(dst: Path, template: Path) -> None:
