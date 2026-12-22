@@ -32,41 +32,54 @@ def collect_comments(view: dict) -> list[dict]:
 
 def poll_once(engine: Engine, gh, upstream_repo: str, clock: Callable[[], datetime] = utcnow,
               merged_hook: Callable[[Submission], None] | None = None,
-              closed_hook: Callable[[Submission], None] | None = None) -> dict[str, int]:
-    rep = dict.fromkeys(("polled", "merged", "closed", "errors"), 0)
-    with session_scope(engine) as s:
-        open_subs = [(x.id, x.pr_number) for x in s.scalars(
-            select(Submission).where(Submission.pr_state == "open", Submission.pr_number.is_not(None))
-            .order_by(Submission.id))]
-    for sub_id, number in open_subs:
-        try:
-            view = gh.pr_view(upstream_repo, number)
-        except GhError as exc:
-            log.warning("gh pr view #%s failed: %s", number, exc)
-            rep["errors"] += 1
-            continue
-        rep["polled"] += 1
-        state = str(view.get("state", "")).upper()
-        hook = None
+              closed_hook: Callable[[Submission], None] | None = None,
+              account_pool=None) -> dict[str, int]:
+    from tlmc.gh import GhClient
+
+    lease = None
+    active_gh = gh
+    if account_pool is not None and account_pool.has_github_accounts("sync"):
+        lease, _, _ = account_pool.acquire_github("sync")
+        if lease is not None:
+            active_gh = GhClient(str(lease.credentials["token"]))
+    try:
+        rep = dict.fromkeys(("polled", "merged", "closed", "errors"), 0)
         with session_scope(engine) as s:
-            sub = s.get(Submission, sub_id)
-            sub.pr_comments = collect_comments(view)
-            sub.last_polled_at = clock()
-            if state == "MERGED":
-                sub.pr_state, sub.merged_at = "merged", _ts(view.get("mergedAt")) or clock()
-                s.get(Problem, sub.problem_id).local_status = LocalStatus.merged
-                add_event(s, "pr_merged", {"pr": number}, task_id=sub.task_id, problem_id=sub.problem_id)
-                hook = merged_hook or hooks.on_pr_merged
-                rep["merged"] += 1
-            elif state == "CLOSED":
-                sub.pr_state, sub.closed_at = "closed", _ts(view.get("closedAt")) or clock()
-                s.get(Problem, sub.problem_id).local_status = LocalStatus.pr_closed
-                add_event(s, "pr_closed", {"pr": number}, task_id=sub.task_id, problem_id=sub.problem_id)
-                hook = closed_hook or hooks.on_pr_closed
-                rep["closed"] += 1
-        if hook is not None:
+            open_subs = [(x.id, x.pr_number) for x in s.scalars(
+                select(Submission).where(Submission.pr_state == "open", Submission.pr_number.is_not(None))
+                .order_by(Submission.id))]
+        for sub_id, number in open_subs:
             try:
-                hook(sub)
-            except Exception:  # noqa: BLE001 - hooks must never break tracking
-                log.exception("PR hook failed for #%s", number)
-    return rep
+                view = active_gh.pr_view(upstream_repo, number)
+            except GhError as exc:
+                log.warning("gh pr view #%s failed: %s", number, exc)
+                rep["errors"] += 1
+                continue
+            rep["polled"] += 1
+            state = str(view.get("state", "")).upper()
+            hook = None
+            with session_scope(engine) as s:
+                sub = s.get(Submission, sub_id)
+                sub.pr_comments = collect_comments(view)
+                sub.last_polled_at = clock()
+                if state == "MERGED":
+                    sub.pr_state, sub.merged_at = "merged", _ts(view.get("mergedAt")) or clock()
+                    s.get(Problem, sub.problem_id).local_status = LocalStatus.merged
+                    add_event(s, "pr_merged", {"pr": number}, task_id=sub.task_id, problem_id=sub.problem_id)
+                    hook = merged_hook or hooks.on_pr_merged
+                    rep["merged"] += 1
+                elif state == "CLOSED":
+                    sub.pr_state, sub.closed_at = "closed", _ts(view.get("closedAt")) or clock()
+                    s.get(Problem, sub.problem_id).local_status = LocalStatus.pr_closed
+                    add_event(s, "pr_closed", {"pr": number}, task_id=sub.task_id, problem_id=sub.problem_id)
+                    hook = closed_hook or hooks.on_pr_closed
+                    rep["closed"] += 1
+            if hook is not None:
+                try:
+                    hook(sub)
+                except Exception:  # noqa: BLE001 - hooks must never break tracking
+                    log.exception("PR hook failed for #%s", number)
+        return rep
+    finally:
+        if lease is not None:
+            account_pool.release_github(lease)

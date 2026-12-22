@@ -32,8 +32,10 @@ ATTEMPTS = 3
 
 
 def render_pr_body(**values: str) -> str:
+    defaults = {"prover_cli_label": "ZCode CLI", "reviewer_cli_label": "Antigravity CLI"}
+    merged = {**defaults, **values}
     text = (templates_dir() / "pr_body.md").read_text(encoding="utf-8")
-    for key, value in values.items():
+    for key, value in merged.items():
         text = text.replace("{" + key + "}", value)
     return text
 
@@ -54,7 +56,8 @@ def copy_submission(src: Path, dst: Path) -> None:
 class PrSubmitter:
     def __init__(self, engine: Engine, settings_fn: Callable[[], Settings], redis_state: RedisState, mirror, gh,
                  sync_fn: Callable[[], object] | None, clock: Callable[[], datetime] = utcnow,
-                 sleep: Callable[[float], None] = time.sleep, retry_delay_s: float = 30.0):
+                 sleep: Callable[[float], None] = time.sleep, retry_delay_s: float = 30.0,
+                 account_pool=None):
         self.engine = engine
         self._settings_fn = settings_fn
         self.redis_state = redis_state
@@ -64,6 +67,7 @@ class PrSubmitter:
         self._clock = clock
         self._sleep = sleep
         self._delay = retry_delay_s
+        self.account_pool = account_pool
 
     def _retry(self, what: str, fn: Callable[[], object]):
         for attempt in range(ATTEMPTS):
@@ -97,23 +101,31 @@ class PrSubmitter:
                 return S.ABORTED
         return None
 
-    def _own_open_pr(self, settings: Settings, branch: str) -> dict | None:
-        prs = self._retry("list PRs", lambda: self.gh.list_open_prs(settings.upstream_repo))
+    def _own_open_pr(self, gh_client, upstream_repo: str, github_id: str, branch: str) -> dict | None:
+        prs = self._retry("list PRs", lambda: gh_client.list_open_prs(upstream_repo))
         for pr in prs:
             login = ((pr.get("author") or {}).get("login") or "").lower()
-            if pr.get("headRefName") == branch and login == settings.github_id.lower():
+            if pr.get("headRefName") == branch and login == github_id.lower():
                 return pr
         return None
 
     def submit(self, task_id: uuid.UUID) -> S:
+        from tlmc.gh import GhClient
+        from tlmc.git_mirror import GitMirror
+        from tlmc.wiring import CLI_LABELS
+
         settings = self._settings_fn()
         with session_scope(self.engine) as s:
             task = s.get(Task, task_id)
             if task.state != S.READY_TO_SUBMIT:
                 return S(task.state)
             problem_id, outcome, ws, rounds = task.problem_id, task.outcome, Path(task.workspace_path), task.round
+            p_prov = task.prover_provider or settings.prover.cli
+            p_model = task.prover_model or settings.prover.model
             last = s.scalar(select(Round).where(Round.task_id == task_id).order_by(Round.n.desc()).limit(1))
             check = last.check_result if last is not None else None
+            r_prov = (last.reviewer_provider if last and last.reviewer_provider else settings.reviewer.cli)
+            r_model = (last.reviewer_model if last and last.reviewer_model else settings.reviewer.model)
         if settings.submit.recheck_upstream and self._sync_fn is not None:
             try:
                 self._sync_fn()
@@ -125,34 +137,59 @@ class PrSubmitter:
         if not self.redis_state.pr_rate_allow(settings.submit.max_prs_per_hour, self._clock().timestamp()):
             return self._defer(task_id, "pr_rate_limited", {"max_per_hour": settings.submit.max_prs_per_hour},
                                RATE_RETRY_LATER)
+
+        lease = None
+        active_gh = self.gh
+        active_mirror = self.mirror
         gid = settings.github_id
+        fork = settings.fork_repo
+        if self.account_pool is not None and self.account_pool.has_github_accounts("submit"):
+            lease, block_reason, _ = self.account_pool.acquire_github("submit")
+            if lease is None:
+                return self._defer(task_id, "submit_github_unavailable", {"reason": block_reason}, RATE_RETRY_LATER)
+            tok = str(lease.credentials["token"])
+            gid = str(lease.credentials.get("github_id") or settings.github_id)
+            fork = str(lease.credentials.get("fork_repo") or settings.fork_repo)
+            active_gh = GhClient(tok)
+            active_mirror = GitMirror(self.mirror.path, fork, self.mirror.upstream_repo, tok,
+                                      runner=self.mirror._run, url_for=self.mirror._url_for)
+
         branch = f"submission-{problem_id}"
         rel = f"solutions/{problem_id}/{gid}_submission_{self._clock():%Y%m%d%H%M%S}"
         kind = "proof" if outcome == "proved" else "disproof"
         main_theorem = read_result(ws).main_theorem or ""
         try:
-            with mirror_lock(self.mirror.path):
-                self._retry("fetch upstream", lambda: (self.mirror.ensure(), self.mirror.fetch_upstream()))
-                self.mirror.start_branch(branch)
-                copy_submission(ws / "submission", self.mirror.path / rel)
-                sha = self.mirror.commit_all(f"Add submission for conjecture {problem_id} ({kind})",
-                                             f"{gid} <{gid}@users.noreply.github.com>")
-                self._retry("push", lambda: self.mirror.push(branch))
-            existing = self._own_open_pr(settings, branch)
+            with mirror_lock(active_mirror.path):
+                self._retry("fetch upstream", lambda: (active_mirror.ensure(), active_mirror.fetch_upstream()))
+                active_mirror.start_branch(branch)
+                copy_submission(ws / "submission", active_mirror.path / rel)
+                sha = active_mirror.commit_all(f"Add submission for conjecture {problem_id} ({kind})",
+                                               f"{gid} <{gid}@users.noreply.github.com>")
+                self._retry("push", lambda: active_mirror.push(branch, fork_repo=fork))
+            existing = self._own_open_pr(active_gh, settings.upstream_repo, gid, branch)
             if existing is not None:
                 number, url = int(existing["number"]), existing.get("url") or ""
             else:
                 body = render_pr_body(
-                    kind_title=kind.capitalize(), problem_id=problem_id, verdict=outcome or "", main_theorem=main_theorem,
-                    submission_dir=rel, axioms=axioms_from_check(check), prover_model=settings.prover.model,
-                    reviewer_model=settings.reviewer.model, rounds=str(rounds))
-                number, url = self._retry("create PR", lambda: self.gh.pr_create(
+                    kind_title=kind.capitalize(), problem_id=problem_id, verdict=outcome or "",
+                    main_theorem=main_theorem, submission_dir=rel, axioms=axioms_from_check(check),
+                    prover_model=p_model, reviewer_model=r_model,
+                    prover_cli_label=CLI_LABELS.get(p_prov, "ZCode CLI"),
+                    reviewer_cli_label=CLI_LABELS.get(r_prov, "Antigravity CLI"),
+                    rounds=str(rounds),
+                )
+                number, url = self._retry("create PR", lambda: active_gh.pr_create(
                     settings.upstream_repo, f"{gid}:{branch}", "main", f"{kind.capitalize()} of conjecture {problem_id}",
                     body))
         except (GitError, GhError) as exc:
             return self._defer(task_id, "submit_failed", {"error": str(exc)[:500]}, RETRY_LATER)
+        finally:
+            if lease is not None:
+                self.account_pool.release_github(lease)
+
         with session_scope(self.engine) as s:
-            s.add(Submission(task_id=task_id, problem_id=problem_id, branch=branch, submission_dir=rel,
+            s.add(Submission(task_id=task_id, problem_id=problem_id, account_id=lease.account.id if lease else None,
+                             branch=branch, submission_dir=rel,
                              commit_sha=sha, pr_number=number, pr_url=url, pr_state="open"))
             transition(s, task_id, S.SUBMITTED, resume_after=None)
             s.get(Problem, problem_id).local_status = LocalStatus.submitted

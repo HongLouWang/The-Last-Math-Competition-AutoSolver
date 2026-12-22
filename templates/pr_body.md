@@ -25,6 +25,6 @@ The LaTeX report is `{submission_dir}/report.tex` (compiled: `report.pdf`).
 ## Disclosure
 
 This submission was produced autonomously. The Lean proof and the report were written by
-{prover_model} (via the ZCode CLI) and independently reviewed by {reviewer_model} (via the
-Antigravity CLI) over {rounds} round(s). Deterministic checks (`lake build`, forbidden-token
+{prover_model} (via the {prover_cli_label}) and independently reviewed by {reviewer_model} (via the
+{reviewer_cli_label}) over {rounds} round(s). Deterministic checks (`lake build`, forbidden-token
 scan, axiom audit, `latexmk`) passed before submission.

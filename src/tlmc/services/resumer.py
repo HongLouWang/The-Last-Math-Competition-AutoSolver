@@ -34,6 +34,7 @@ class ResumerDeps:
     spawner: object
     clock: Callable[[], datetime] = utcnow
     alive_fn: Callable[..., bool] = pid_alive
+    account_pool: object | None = None
 
 
 class Resumer:
@@ -82,9 +83,10 @@ class Resumer:
         pause = effective_pause(settings.pause, d.redis_state.get_pause())
         if pause == Pause.stop:
             return rep
+        managed = d.account_pool is not None and d.account_pool.has_agent_accounts()
         with session_scope(d.engine) as s:
-            capacity = (concurrency_limit(settings, d.redis_state, now.timestamp()) - count_active(s)
-                        - int(d.redis_state.lock_held("triage")))
+            limit = settings.max_parallel if managed else concurrency_limit(settings, d.redis_state, now.timestamp())
+            capacity = limit - count_active(s) - int(d.redis_state.lock_held("triage"))
             candidates = resumable_tasks(s, settings, pause, now)
         for t in candidates:
             if capacity <= 0:
@@ -93,14 +95,27 @@ class Resumer:
                 continue
             if t.state == S.PAUSED_QUOTA:
                 is_review = t.resume_stage == S.REVIEWING
-                provider = "gemini" if is_review else "glm"
-                role = "reviewer" if is_review else "prover"
-                st = d.quota.check(provider, role=role)
-                if not st.ok:
-                    retry = st.resume_after or now + timedelta(minutes=settings.resumer.unknown_reset_probe_minutes)
+                if managed:
+                    if is_review:
+                        excl = (t.prover_provider or settings.prover.cli) if settings.review.require_distinct_provider else None
+                        ok = d.account_pool.available_slots("reviewer", settings.reviewer.chain(), exclude_provider=excl) > 0
+                        reason, resume_after, prov_label = "no reviewer slots", None, "reviewer_pool"
+                    elif t.prover_account_id is not None:
+                        ok, reason, resume_after = d.account_pool.check_pinned(t.prover_account_id, "prover")
+                        prov_label = f"account:{t.prover_account_id}"
+                    else:
+                        ok = d.account_pool.available_slots("prover", settings.prover.chain()) > 0
+                        reason, resume_after, prov_label = "no prover slots", None, "prover_pool"
+                else:
+                    prov_label = "gemini" if is_review else "glm"
+                    role = "reviewer" if is_review else "prover"
+                    st = d.quota.check(prov_label, role=role)
+                    ok, reason, resume_after = st.ok, st.reason, st.resume_after
+                if not ok:
+                    retry = resume_after or now + timedelta(minutes=settings.resumer.unknown_reset_probe_minutes)
                     with session_scope(d.engine) as s:
                         s.get(Task, t.id).resume_after = retry
-                        add_event(s, "resume_deferred", {"provider": provider, "reason": st.reason, "until": retry},
+                        add_event(s, "resume_deferred", {"provider": prov_label, "reason": reason, "until": retry},
                                   task_id=t.id, problem_id=t.problem_id)
                     rep["deferred"] += 1
                     continue

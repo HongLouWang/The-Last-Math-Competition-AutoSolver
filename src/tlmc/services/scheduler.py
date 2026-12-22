@@ -38,6 +38,7 @@ class SchedulerDeps:
     sync_fn: Callable[[], object]
     spawner: object
     clock: Callable[[], datetime] = utcnow
+    account_pool: object | None = None
 
 
 @dataclass
@@ -78,17 +79,31 @@ class Scheduler:
         pause = effective_pause(settings.pause, d.redis_state.get_pause())
         if pause != Pause.none:
             return self._skip(rep, f"pause {pause}")
-        prover_st = d.quota.check("glm", role="prover")
-        triage_st = d.quota.check("glm", role="triage") if settings.triage.enabled else None
-        if not prover_st.ok and (triage_st is None or not triage_st.ok):
-            return self._skip(rep, f"glm quota: {prover_st.reason}")
+
+        managed = d.account_pool is not None and d.account_pool.has_agent_accounts()
+        if managed:
+            prover_slots = d.account_pool.available_slots("prover", settings.prover.chain())
+            triage_slots = d.account_pool.available_slots("triage", settings.triage.chain()) if settings.triage.enabled else 0
+            prover_ok = prover_slots > 0
+            triage_ok = triage_slots > 0
+            prover_reason = "no healthy prover account slots"
+        else:
+            prover_st = d.quota.check("glm", role="prover")
+            triage_st = d.quota.check("glm", role="triage") if settings.triage.enabled else None
+            prover_ok = prover_st.ok
+            triage_ok = bool(triage_st and triage_st.ok)
+            prover_slots = settings.max_parallel
+            prover_reason = f"glm quota: {prover_st.reason}"
+
+        if not prover_ok and not triage_ok:
+            return self._skip(rep, prover_reason)
         triage_running = d.redis_state.lock_held("triage")
         with session_scope(d.engine) as s:
             active = count_active(s)
             reserved = len(resumable_tasks(s, settings, pause, now))
             scored_ready = not settings.triage.enabled or has_scored(s)
-        capacity = (concurrency_limit(settings, d.redis_state, now.timestamp())
-                    - active - reserved - int(triage_running))
+        limit = settings.max_parallel if managed else concurrency_limit(settings, d.redis_state, now.timestamp())
+        capacity = limit - active - reserved - int(triage_running)
         if capacity <= 0:
             return self._skip(rep, "no capacity")
         if triage_running and not scored_ready:
@@ -96,7 +111,7 @@ class Scheduler:
         if not self._sync(rep):
             rep.skipped = "sync failed"
             return rep
-        if settings.triage.enabled and not triage_running and triage_st and triage_st.ok:
+        if settings.triage.enabled and not triage_running and triage_ok:
             with session_scope(d.engine) as s:
                 pending = has_unscored(s)
             if pending:
@@ -105,13 +120,16 @@ class Scheduler:
                 capacity -= 1
         if capacity <= 0:
             return rep
-        if not prover_st.ok:
+        if not prover_ok:
             if not rep.triage_spawned:
-                rep.skipped = f"glm quota: {prover_st.reason}"
+                rep.skipped = prover_reason
+            return rep
+        dispatch_cap = min(capacity, prover_slots) if managed else capacity
+        if dispatch_cap <= 0:
             return rep
         order = "triage" if settings.triage.enabled else "id"
         with session_scope(d.engine) as s:
-            task_ids = [create_task(s, pid).id for pid in select_candidates(s, capacity, order)]
+            task_ids = [create_task(s, pid).id for pid in select_candidates(s, dispatch_cap, order)]
         for tid in task_ids:
             pid = d.spawner.spawn_worker(str(tid))
             with session_scope(d.engine) as s:

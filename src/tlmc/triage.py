@@ -92,18 +92,53 @@ def prepare_workspace(base: Path, statements: dict[str, str]) -> Path:
     return ws
 
 
-def run_triage_batch(engine: Engine, runner: AgentRunner, settings: Settings, redis_state: RedisState,
-                     base: Path) -> int:
+def run_triage_batch(
+    engine: Engine,
+    runner: AgentRunner,
+    settings: Settings,
+    redis_state: RedisState,
+    base: Path,
+    account_pool=None,
+    runner_factory=None,
+) -> int:
     with session_scope(engine) as s:
         ids = unscored_ids(s, settings.triage.batch_size)
         statements = {p.id: p.statement_md for p in s.scalars(select(Problem).where(Problem.id.in_(ids)))}
     if not ids:
         return 0
+    managed = account_pool is not None and account_pool.has_agent_accounts()
+    lease = None
+    active_runner = runner
+    if managed:
+        lease, reason, _ = account_pool.acquire_agent(
+            "triage", settings.triage.chain(), policy=settings.triage.selection_policy
+        )
+        if lease is None:
+            log.info("skipping triage batch (no account available: %s)", reason)
+            return 0
+        if runner_factory is not None:
+            active_runner = runner_factory(lease)
     ws = prepare_workspace(base, statements)
-    req = AgentRequest("triage", TRIAGE_PROMPT, ws, TRIAGE_TIMEOUT_S, log_dir=ws / ".tlmc" / "logs")
-    res = runner.run(req)
+    req = AgentRequest(
+        "triage", TRIAGE_PROMPT, ws, TRIAGE_TIMEOUT_S,
+        log_dir=ws / ".tlmc" / "logs", env_overrides=lease.env_overrides if lease else None,
+    )
+    res = None
+    try:
+        res = active_runner.run(req)
+    finally:
+        if lease is not None:
+            toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
+            account_pool.release_agent(
+                lease,
+                failure=res.failure if res else FailureKind.crash,
+                failure_code=res.failure_code if res else "exception",
+                reset_at=res.reset_at if res else None,
+                tokens_used=toks,
+            )
     with session_scope(engine) as s:
-        run = AgentRun(task_id=None, round_n=None, agent=res.agent, role="triage", session_id=res.session_id,
+        run = AgentRun(task_id=None, round_n=None, account_id=lease.account.id if lease else None,
+                       agent=res.agent, role="triage", session_id=res.session_id,
                        command=res.command, cwd=str(ws), exit_code=res.exit_code,
                        timed_out=res.failure == FailureKind.timeout, failure_kind=res.failure,
                        failure_code=res.failure_code, input_tokens=res.input_tokens, output_tokens=res.output_tokens,
@@ -113,7 +148,7 @@ def run_triage_batch(engine: Engine, runner: AgentRunner, settings: Settings, re
         run_id = run.id
     redis_state.archive_enqueue({"agent_run_id": run_id})
     if not res.ok:
-        if res.failure == FailureKind.rate_limit and settings.adaptive_concurrency:
+        if res.failure == FailureKind.rate_limit and settings.adaptive_concurrency and not managed:
             redis_state.on_rate_limited(settings.max_parallel, utcnow().timestamp())
         with session_scope(engine) as s:
             add_event(s, "triage_failed", {"agent_run_id": run_id, "failure": res.failure, "code": res.failure_code})

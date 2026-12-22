@@ -86,5 +86,6 @@ class GitMirror:
         self._git("commit", "-m", message, f"--author={author}")
         return self._git("rev-parse", "HEAD").strip()
 
-    def push(self, branch: str) -> None:
-        self._git("push", "--force", "origin", f"{branch}:{branch}", auth=True)
+    def push(self, branch: str, fork_repo: str | None = None) -> None:
+        target = self._url_for(fork_repo) if (fork_repo and fork_repo != self.fork_repo) else "origin"
+        self._git("push", "--force", target, f"{branch}:{branch}", auth=True)
