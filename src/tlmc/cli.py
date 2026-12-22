@@ -94,20 +94,52 @@ def pause(level: Pause) -> None:
 
 @app.command("quota")
 def quota() -> None:
-    """Show GLM and Gemini quota against the configured thresholds."""
-    from tlmc.wiring import build_quota_gate
+    """Show account quotas and healthy role capacity (or v1 GLM/Gemini quota in fallback mode)."""
+    from tlmc.accounts.pool import row_to_record
+    from tlmc.db.models import Account
+    from tlmc.db.session import utcnow
+    from tlmc.wiring import build_account_pool, build_quota_gate
 
     ctx = build_context()
-    gate = build_quota_gate(ctx)
-    for provider in ("glm", "gemini"):
-        gate.invalidate(provider)
-    for role, provider in (("triage", "glm"), ("prover", "glm"), ("reviewer", "gemini")):
-        st = gate.check(provider, role=role)
-        w_min, h_min = ctx.settings.quota.thresholds_for(role)
-        windows = ", ".join(f"{r.window}={r.remaining:.0%} (reset {r.reset_at:%Y-%m-%d %H:%M}Z)" if r.reset_at
-                            else f"{r.window}={r.remaining:.0%}" for r in st.readings)
-        typer.echo(f"{role} ({provider}, min 5h={h_min:.0%} weekly={w_min:.0%}): "
-                   f"{'OK' if st.ok else 'BLOCKED'} {windows} {st.reason or ''}".rstrip())
+    pool = build_account_pool(ctx)
+    if not pool.is_managed_mode():
+        gate = build_quota_gate(ctx)
+        for provider in ("glm", "gemini"):
+            gate.invalidate(provider)
+        for role, provider in (("triage", "glm"), ("prover", "glm"), ("reviewer", "gemini")):
+            st = gate.check(provider, role=role)
+            w_min, h_min = ctx.settings.quota.thresholds_for(role)
+            windows = ", ".join(f"{r.window}={r.remaining:.0%} (reset {r.reset_at:%Y-%m-%d %H:%M}Z)" if r.reset_at
+                                else f"{r.window}={r.remaining:.0%}" for r in st.readings)
+            typer.echo(f"{role} ({provider}, min 5h={h_min:.0%} weekly={w_min:.0%}): "
+                       f"{'OK' if st.ok else 'BLOCKED'} {windows} {st.reason or ''}".rstrip())
+        return
+
+    now = utcnow()
+    with session_scope(ctx.engine) as s:
+        recs = [row_to_record(r) for r in s.scalars(select(Account).order_by(Account.priority, Account.name))]
+    for a in recs:
+        active = pool.leases.active_count(a.id, now.timestamp())
+        d_tok, w_tok, _ = pool.leases.get_usage(a.id, now)
+        readings = pool.get_quota_readings(a, force=True) if a.status == "active" else []
+        windows = ", ".join(
+            f"{r.window}={r.remaining:.0%} (reset {r.reset_at:%Y-%m-%d %H:%M}Z)" if r.reset_at else f"{r.window}={r.remaining:.0%}"
+            for r in (readings or [])
+        ) or "-"
+        typer.echo(
+            f"[{a.provider}] {a.name} status={a.status} leases={active}/{a.max_concurrent} "
+            f"roles={','.join(a.roles)} {windows} day_tokens={d_tok}/{a.daily_token_limit or 'inf'} "
+            f"week_tokens={w_tok}/{a.weekly_token_limit or 'inf'}"
+        )
+    s = ctx.settings
+    typer.echo(
+        "role healthy slots: "
+        f"triage={pool.available_slots('triage', s.triage.chain())} "
+        f"prover={pool.available_slots('prover', s.prover.chain())} "
+        f"reviewer={pool.available_slots('reviewer', s.reviewer.chain())} "
+        f"sync={pool.available_slots('sync')} "
+        f"submit={pool.available_slots('submit')}"
+    )
 
 
 @app.command("worker", hidden=True)
@@ -359,6 +391,454 @@ def run_archiver_cmd() -> None:
     roots = archive_roots()
     backfill(ctx.engine, ctx.redis_state)
     run_loop("archiver", lambda: archiver_tick(ctx.engine, ctx.redis_state, roots), lambda: 0, stop)
+
+
+account_app = typer.Typer(help="Manage multi-provider accounts, tokens, and quotas")
+app.add_typer(account_app, name="account")
+
+
+def _ensure_ctx_with_keyring():
+    from tlmc.accounts.crypto import ensure_master_key
+    from tlmc.config import repo_root
+    from tlmc.wiring import build_account_pool
+
+    ensure_master_key(repo_root() / "SK" / "sk.json")
+    ctx = build_context()
+    pool = build_account_pool(ctx)
+    assert pool.keyring is not None
+    return ctx, pool
+
+
+@account_app.command("login")
+def account_login(
+    provider: str = typer.Argument(..., help="zcode | agy | codex | github"),
+    name: str = typer.Option(..., "--name", help="Unique account slug (e.g. codex-plus-1)"),
+    roles: str | None = typer.Option(None, "--roles", help="Comma-separated roles: triage,prover,reviewer,sync,submit"),
+    priority: int = typer.Option(100, "--priority"),
+    max_concurrent: int | None = typer.Option(None, "--max-concurrent"),
+    weekly_min: float | None = typer.Option(None, "--weekly-min"),
+    five_hour_min: float | None = typer.Option(None, "--five-hour-min"),
+    daily_tokens: int | None = typer.Option(None, "--daily-tokens"),
+    weekly_tokens: int | None = typer.Option(None, "--weekly-tokens"),
+    daily_requests: int | None = typer.Option(None, "--daily-requests"),
+    api_key_stdin: bool = typer.Option(False, "--api-key-stdin", help="Read OpenAI API key or GitHub PAT from stdin"),
+    zai_api_key_stdin: bool = typer.Option(False, "--zai-api-key-stdin", help="Read optional ZAI_API_KEY from stdin"),
+    github_id: str | None = typer.Option(None, "--github-id"),
+    fork_repo: str | None = typer.Option(None, "--fork-repo"),
+) -> None:
+    """Interactively authenticate an account inside an isolated 0700 sandbox and store encrypted credentials."""
+    import shutil
+    import sys
+    import uuid
+
+    from tlmc.accounts.models import ALL_PROVIDERS, ALL_ROLES, BundleAccountEntry
+    from tlmc.accounts.onboarding import (
+        default_concurrency_for,
+        default_roles_for,
+        run_interactive_login_in_sandbox,
+        upsert_account_entry,
+    )
+    from tlmc.paths import accounts_dir
+
+    if provider not in ALL_PROVIDERS:
+        typer.echo(f"unsupported provider {provider!r}; choose from {ALL_PROVIDERS}")
+        raise typer.Exit(code=1)
+    role_list = (
+        [r.strip() for r in roles.split(",") if r.strip()]
+        if roles
+        else default_roles_for(provider, has_fork=bool(fork_repo))
+    )
+    if any(r not in ALL_ROLES for r in role_list):
+        typer.echo(f"invalid roles {role_list}; allowed: {ALL_ROLES}")
+        raise typer.Exit(code=1)
+
+    api_key = sys.stdin.readline().strip() if api_key_stdin else (
+        typer.prompt("GitHub PAT", hide_input=True) if provider == "github" else None
+    )
+    zai_key = sys.stdin.readline().strip() if zai_api_key_stdin else None
+    ctx, pool = _ensure_ctx_with_keyring()
+    eff_gh_id = github_id or (ctx.settings.github_id if provider == "github" else None)
+
+    staging = accounts_dir() / ".staging" / uuid.uuid4().hex
+    try:
+        creds, meta = run_interactive_login_in_sandbox(
+            provider, staging, api_key=api_key, zai_api_key=zai_key,
+            github_id=eff_gh_id, fork_repo=fork_repo,
+        )
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+    entry = BundleAccountEntry(
+        name=name, provider=provider, subject=None, roles=role_list, priority=priority,
+        max_concurrent=max_concurrent or default_concurrency_for(provider),
+        weekly_min=weekly_min, five_hour_min=five_hour_min, daily_token_limit=daily_tokens,
+        weekly_token_limit=weekly_tokens, daily_request_limit=daily_requests,
+        metadata_json=meta, credentials=creds,
+    )
+    rec = upsert_account_entry(ctx.engine, ctx.redis_state, pool.keyring, pool.adapters, accounts_dir(), entry, overwrite=True)
+    readings = pool.get_quota_readings(rec, force=True) or []
+    win_summary = ", ".join(f"{r.window}={r.remaining:.0%}" for r in readings) or "quota=pending"
+    typer.echo(f"saved account {rec.name} ({rec.provider}) subject={rec.subject or '-'} roles={rec.roles} {win_summary}")
+
+
+@account_app.command("import-ambient")
+def account_import_ambient(
+    prefix: str = typer.Option("ambient", "--prefix"),
+    overwrite: bool = typer.Option(True, "--overwrite/--no-overwrite"),
+) -> None:
+    """Import existing container logins (~/.zcode, ~/.gemini, ~/.codex, SK/sk.json) into tlmc.accounts."""
+    from pathlib import Path
+
+    from tlmc.accounts.onboarding import discover_ambient_entries, upsert_account_entry
+    from tlmc.config import repo_root
+    from tlmc.paths import accounts_dir
+
+    ctx, pool = _ensure_ctx_with_keyring()
+    home = Path.home()
+    entries = discover_ambient_entries(
+        home, repo_root() / "SK" / "sk.json", ctx.settings.github_id, ctx.settings.fork_repo, prefix=prefix,
+    )
+    if not entries:
+        typer.echo("no ambient credentials discovered")
+        return
+    z_db = home / ".zcode" / "cli" / "db" / "db.sqlite"
+    for entry in entries:
+        rec = upsert_account_entry(
+            ctx.engine, ctx.redis_state, pool.keyring, pool.adapters, accounts_dir(),
+            entry, overwrite=overwrite, ambient_zcode_db=z_db if entry.provider == "zcode" else None,
+        )
+        readings = pool.get_quota_readings(rec, force=True) or []
+        win_summary = ", ".join(f"{r.window}={r.remaining:.0%}" for r in readings) or "quota=pending"
+        typer.echo(f"imported {rec.name} ({rec.provider}) roles={rec.roles} {win_summary}")
+
+
+def _resolve_bundle_secret(ctx, use_master_key: bool, passphrase_stdin: bool) -> str:
+    import os
+    import sys
+
+    if use_master_key:
+        sec = os.environ.get("TLMC_ACCOUNT_MASTER_KEY", "").strip() or (
+            ctx.secrets.account_master_key.get_secret_value() if (ctx.secrets and ctx.secrets.account_master_key) else ""
+        )
+        if not sec:
+            raise typer.BadParameter("no account_master_key available for --use-master-key")
+        return sec
+    if passphrase_stdin:
+        return sys.stdin.readline().rstrip("\r\n")
+    return typer.prompt("Bundle passphrase", hide_input=True)
+
+
+@account_app.command("export-bundle")
+def account_export_bundle(
+    path: str,
+    accounts: str | None = typer.Option(None, "--accounts", help="Optional comma-separated account names"),
+    use_master_key: bool = typer.Option(False, "--use-master-key"),
+    passphrase_stdin: bool = typer.Option(False, "--passphrase-stdin"),
+) -> None:
+    """Export encrypted account bundle (tlmc-acct-bundle-v1) with mode 0600."""
+    import json
+    from pathlib import Path
+
+    from tlmc.accounts.crypto import encrypt_bundle
+    from tlmc.accounts.models import BundleAccountEntry
+    from tlmc.accounts.sandbox import atomic_write_0600
+    from tlmc.db.models import Account
+
+    ctx, pool = _ensure_ctx_with_keyring()
+    secret = _resolve_bundle_secret(ctx, use_master_key, passphrase_stdin)
+    wanted = {x.strip() for x in accounts.split(",") if x.strip()} if accounts else None
+    entries: list[BundleAccountEntry] = []
+    with session_scope(ctx.engine) as s:
+        for row in s.scalars(select(Account).order_by(Account.name)):
+            if wanted and row.name not in wanted:
+                continue
+            creds = pool.keyring.decrypt_json(row.id, row.provider, row.encrypted_credentials)
+            entries.append(BundleAccountEntry(
+                name=row.name, provider=row.provider, subject=row.subject, roles=list(row.roles or []),
+                priority=row.priority, max_concurrent=row.max_concurrent, weekly_min=row.weekly_min,
+                five_hour_min=row.five_hour_min, daily_token_limit=row.daily_token_limit,
+                weekly_token_limit=row.weekly_token_limit, daily_request_limit=row.daily_request_limit,
+                metadata_json=dict(row.metadata_json or {}), credentials=creds,
+            ))
+    blob = encrypt_bundle(entries, secret)
+    atomic_write_0600(Path(path), json.dumps(blob, indent=2) + "\n")
+    typer.echo(f"exported {len(entries)} account(s) to {path}")
+
+
+@account_app.command("import-bundle")
+def account_import_bundle(
+    path: str,
+    overwrite: bool = typer.Option(False, "--overwrite"),
+    use_master_key: bool = typer.Option(False, "--use-master-key"),
+    passphrase_stdin: bool = typer.Option(False, "--passphrase-stdin"),
+) -> None:
+    """Decrypt and import an encrypted account bundle (tlmc-acct-bundle-v1)."""
+    import json
+    from pathlib import Path
+
+    from tlmc.accounts.crypto import decrypt_bundle
+    from tlmc.accounts.onboarding import upsert_account_entry
+    from tlmc.paths import accounts_dir
+
+    ctx, pool = _ensure_ctx_with_keyring()
+    secret = _resolve_bundle_secret(ctx, use_master_key, passphrase_stdin)
+    blob = json.loads(Path(path).read_text(encoding="utf-8"))
+    entries = decrypt_bundle(blob, secret)
+    for entry in entries:
+        rec = upsert_account_entry(
+            ctx.engine, ctx.redis_state, pool.keyring, pool.adapters, accounts_dir(), entry, overwrite=overwrite,
+        )
+        typer.echo(f"imported {rec.name} ({rec.provider}) roles={rec.roles}")
+
+
+@account_app.command("list")
+def account_list(
+    provider: str | None = typer.Option(None, "--provider"),
+    role: str | None = typer.Option(None, "--role"),
+) -> None:
+    """List managed accounts with status, active leases, remote quota, and local token usage."""
+    from tlmc.accounts.pool import row_to_record
+    from tlmc.db.models import Account
+    from tlmc.db.session import utcnow
+    from tlmc.wiring import build_account_pool
+
+    ctx = build_context()
+    pool = build_account_pool(ctx)
+    now = utcnow()
+    with session_scope(ctx.engine) as s:
+        rows = [row_to_record(r) for r in s.scalars(select(Account).order_by(Account.priority, Account.name))]
+    if not rows:
+        typer.echo("no managed accounts (running in v1 single-account fallback mode)")
+        return
+    for a in rows:
+        if provider and a.provider != provider:
+            continue
+        if role and role not in a.roles:
+            continue
+        active = pool.leases.active_count(a.id, now.timestamp())
+        d_tok, w_tok, _ = pool.leases.get_usage(a.id, now)
+        readings = pool.get_quota_readings(a) if (pool.keyring and a.status == "active") else []
+        q_str = " ".join(f"{r.window}={r.remaining:.0%}" for r in (readings or [])) or "-"
+        exp_str = f"{a.token_expires_at:%Y-%m-%d %H:%M}Z" if a.token_expires_at else "-"
+        typer.echo(
+            f"{a.name:18s} {a.provider:7s} {a.status:12s} prio={a.priority:<3d} "
+            f"leases={active}/{a.max_concurrent} roles={','.join(a.roles)} "
+            f"quota=[{q_str}] day_tok={d_tok} week_tok={w_tok} exp={exp_str}"
+        )
+
+
+@account_app.command("show")
+def account_show(name: str) -> None:
+    """Show non-secret metadata, limits, sandbox path, and recent events for one account."""
+    from tlmc.db.models import Account
+    from tlmc.paths import accounts_dir
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == name))
+        if a is None:
+            typer.echo(f"account {name!r} not found")
+            raise typer.Exit(code=1)
+        sbx = "-" if a.provider == "github" else str(accounts_dir() / a.provider / str(a.id) / "home")
+        typer.echo(
+            f"name: {a.name}\nid: {a.id}\nprovider: {a.provider}\nsubject: {a.subject or '-'}\n"
+            f"status: {a.status} ({a.status_reason or '-'})\ncooldown_until: {a.cooldown_until}\n"
+            f"roles: {a.roles}\npriority: {a.priority}\nmax_concurrent: {a.max_concurrent}\n"
+            f"weekly_min: {a.weekly_min}  five_hour_min: {a.five_hour_min}\n"
+            f"daily_token_limit: {a.daily_token_limit}  weekly_token_limit: {a.weekly_token_limit}  "
+            f"daily_request_limit: {a.daily_request_limit}\n"
+            f"credentials_version: {a.credentials_version}  sha256: {a.credentials_sha256[:16]}...\n"
+            f"token_expires_at: {a.token_expires_at}  last_refreshed_at: {a.last_refreshed_at}\n"
+            f"last_quota_at: {a.last_quota_at}  last_used_at: {a.last_used_at}\n"
+            f"sandbox: {sbx}\nmetadata: {a.metadata_json}"
+        )
+
+
+@account_app.command("refresh")
+def account_refresh(
+    name: str | None = typer.Argument(None),
+    all_accounts: bool = typer.Option(False, "--all"),
+) -> None:
+    """Force token refresh and remote quota probe for one or all accounts."""
+    from tlmc.accounts.pool import row_to_record
+    from tlmc.db.models import Account
+    from tlmc.db.session import utcnow
+
+    if not name and not all_accounts:
+        typer.echo("specify an account <name> or --all")
+        raise typer.Exit(code=1)
+    ctx, pool = _ensure_ctx_with_keyring()
+    now = utcnow()
+    with session_scope(ctx.engine) as s:
+        stmt = select(Account) if all_accounts else select(Account).where(Account.name == name)
+        recs = [row_to_record(r) for r in s.scalars(stmt)]
+    if not recs:
+        typer.echo("no matching accounts")
+        raise typer.Exit(code=1)
+    for rec in recs:
+        adapter = pool.adapters[rec.provider]
+        home = None
+        if rec.provider != "github" and pool.sandboxes is not None:
+            home, creds, promoted = pool.sandboxes.prepare(rec, adapter)
+            if promoted is not None:
+                rec = pool._persist_rotated_creds(rec.id, rec.provider, promoted)
+                creds = promoted
+        else:
+            creds = pool.keyring.decrypt_json(rec.id, rec.provider, rec.encrypted_credentials)
+        out = adapter.refresh_if_needed(rec, home, creds, now=now, force=True)
+        if out.refreshed:
+            rec = pool._persist_rotated_creds(rec.id, rec.provider, out.credentials)
+        with session_scope(ctx.engine) as s:
+            row = s.get(Account, rec.id)
+            row.last_refreshed_at = now
+            if out.token_expires_at is not None:
+                row.token_expires_at = out.token_expires_at
+        readings = pool.get_quota_readings(rec, force=True) or []
+        q_str = ", ".join(f"{r.window}={r.remaining:.0%}" for r in readings) or "unavailable"
+        typer.echo(f"{rec.name}: refreshed={out.refreshed} {q_str}")
+
+
+@account_app.command("enable")
+def account_enable(name: str) -> None:
+    """Re-enable a disabled/cooldown/needs_reauth account."""
+    from tlmc.db.models import Account
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == name))
+        if a is None:
+            raise typer.Exit(code=1)
+        a.status, a.status_reason, a.cooldown_until, a.consecutive_rate_limits = "active", None, None, 0
+    typer.echo(f"enabled {name}")
+
+
+@account_app.command("disable")
+def account_disable(name: str, reason: str = typer.Option("manual disable", "--reason")) -> None:
+    """Disable an account so no new leases are issued to it."""
+    from tlmc.db.models import Account
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == name))
+        if a is None:
+            raise typer.Exit(code=1)
+        a.status, a.status_reason = "disabled", reason
+    typer.echo(f"disabled {name}")
+
+
+@account_app.command("set-limits")
+def account_set_limits(
+    name: str,
+    roles: str | None = typer.Option(None, "--roles"),
+    priority: int | None = typer.Option(None, "--priority"),
+    max_concurrent: int | None = typer.Option(None, "--max-concurrent"),
+    weekly_min: float | None = typer.Option(None, "--weekly-min", help="Pass -1 to clear"),
+    five_hour_min: float | None = typer.Option(None, "--five-hour-min", help="Pass -1 to clear"),
+    daily_tokens: int | None = typer.Option(None, "--daily-tokens", help="Pass -1 to clear"),
+    weekly_tokens: int | None = typer.Option(None, "--weekly-tokens", help="Pass -1 to clear"),
+    daily_requests: int | None = typer.Option(None, "--daily-requests", help="Pass -1 to clear"),
+) -> None:
+    """Update per-account roles, priority, concurrency cap, reserve floors, or local token budgets."""
+    from tlmc.db.models import Account
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == name))
+        if a is None:
+            typer.echo(f"account {name!r} not found")
+            raise typer.Exit(code=1)
+        if roles is not None:
+            a.roles = [r.strip() for r in roles.split(",") if r.strip()]
+        if priority is not None:
+            a.priority = priority
+        if max_concurrent is not None:
+            a.max_concurrent = max_concurrent
+        if weekly_min is not None:
+            a.weekly_min = None if weekly_min < 0 else weekly_min
+        if five_hour_min is not None:
+            a.five_hour_min = None if five_hour_min < 0 else five_hour_min
+        if daily_tokens is not None:
+            a.daily_token_limit = None if daily_tokens < 0 else daily_tokens
+        if weekly_tokens is not None:
+            a.weekly_token_limit = None if weekly_tokens < 0 else weekly_tokens
+        if daily_requests is not None:
+            a.daily_request_limit = None if daily_requests < 0 else daily_requests
+    typer.echo(f"updated limits on {name}")
+
+
+@account_app.command("remove")
+def account_remove(
+    name: str,
+    purge_sandbox: bool = typer.Option(False, "--purge-sandbox"),
+    force: bool = typer.Option(False, "--force"),
+) -> None:
+    """Remove an account from PostgreSQL (and optionally purge its 0700 sandbox)."""
+    import shutil
+
+    from tlmc.db.models import Account, AgentRun, QuotaSnapshot, Round, Submission
+    from tlmc.paths import accounts_dir
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == name))
+        if a is None:
+            typer.echo(f"account {name!r} not found")
+            raise typer.Exit(code=1)
+        pinned = s.scalar(select(func.count()).select_from(Task).where(
+            Task.prover_account_id == a.id, Task.finished_at.is_(None)
+        ))
+        if pinned and not force:
+            typer.echo(f"refusing to remove {name}: {pinned} unfinished task(s) are pinned to it (use --force or tlmc task rebind-account)")
+            raise typer.Exit(code=1)
+        for model, attr in ((Task, "prover_account_id"), (Round, "reviewer_account_id"),
+                            (AgentRun, "account_id"), (QuotaSnapshot, "account_id"), (Submission, "account_id")):
+            for row in s.scalars(select(model).where(getattr(model, attr) == a.id)):
+                setattr(row, attr, None)
+        aid, prov = a.id, a.provider
+        s.delete(a)
+    if purge_sandbox and prov != "github":
+        shutil.rmtree(accounts_dir() / prov / str(aid), ignore_errors=True)
+    typer.echo(f"removed account {name}")
+
+
+@task_app.command("rebind-account")
+def task_rebind_account(
+    task_id: str,
+    account: str | None = typer.Option(None, "--account", help="Target prover account name"),
+    auto: bool = typer.Option(False, "--auto", help="Unpin so next resume picks any healthy prover account"),
+) -> None:
+    """Rebind a task to a different prover account (clears CLI session ID, preserves workspace files)."""
+    import uuid
+
+    from tlmc.db.models import Account
+    from tlmc.db.repo import add_event
+
+    if bool(account) == bool(auto):
+        typer.echo("specify exactly one of --account <name> or --auto")
+        raise typer.Exit(code=1)
+    c = build_context()
+    with session_scope(c.engine) as s:
+        t = s.get(Task, uuid.UUID(task_id))
+        if t is None:
+            typer.echo(f"task {task_id} not found")
+            raise typer.Exit(code=1)
+        if auto:
+            t.prover_account_id = None
+            t.prover_provider = None
+            t.prover_model = None
+        else:
+            acct = s.scalar(select(Account).where(Account.name == account))
+            if acct is None:
+                typer.echo(f"account {account!r} not found")
+                raise typer.Exit(code=1)
+            t.prover_account_id = acct.id
+            t.prover_provider = acct.provider
+        t.prover_session_id = None
+        t.zcode_session_id = None
+        t.resume_after = None
+        add_event(s, "task_account_rebound", {"account": account or "auto"}, task_id=t.id, problem_id=t.problem_id)
+    typer.echo(f"task {task_id} rebound to {account or 'auto'}")
 
 
 if __name__ == "__main__":
