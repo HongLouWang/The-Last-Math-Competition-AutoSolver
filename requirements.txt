@@ -1,0 +1,59 @@
+# Python dependencies of TLMC AutoResolver (the `tlmc` package).
+#
+# pyproject.toml holds the abstract requirements; this file pins the complete
+# dependency closure of `tlmc[dev]` (runtime + test tools + everything they pull
+# in) to the versions running in the deployed environment:
+#
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r requirements.txt && .venv/bin/pip install -e . --no-deps
+#
+# After changing dependencies, run `pip install -e '.[dev]'`, confirm the test
+# suite passes, and refresh the pins with:
+#
+#   .venv/bin/python -m pip freeze --exclude-editable
+#
+# Non-Python tools used by the pipeline (git, gh, zstd, psql, supervisor,
+# elan/Lean, Node with the zcode and agy CLIs) come from the container image,
+# see deploy/Dockerfile.tlmc.snippet.
+
+# Runtime: direct dependencies. Keep in sync with [project].dependencies;
+# trailing comments repeat the bounds declared there.
+alembic==1.20.1              # >=1.13
+httpx==0.29.0                # >=0.27
+psycopg[binary]==3.3.10      # >=3.1
+pydantic==2.14.4             # >=2.7
+redis==8.2.1                 # >=5.0
+SQLAlchemy==2.1.10           # >=2.0.30
+typer==0.29.5                # >=0.12
+zstandard==0.26.0            # >=0.22
+
+# Development and test: direct dependencies. Keep in sync with
+# [project.optional-dependencies].dev.
+fakeredis[lua]==2.42.0       # >=2.23
+pytest==9.2.0                # >=8
+pytest-timeout==2.4.0        # >=2.3
+
+# Transitive dependencies of the packages above.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+h11==0.16.0
+httpcore==1.0.9
+idna==3.22
+iniconfig==2.3.1
+lupa==2.9
+Mako==1.4.3
+markdown-it-py==4.4.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+packaging==26.4
+pluggy==1.7.0
+psycopg-binary==3.3.10
+pydantic_core==2.50.5
+Pygments==2.21.0
+rich==15.0.0
+shellingham==1.5.4
+sortedcontainers==2.4.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
