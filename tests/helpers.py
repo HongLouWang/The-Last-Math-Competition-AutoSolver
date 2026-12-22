@@ -18,15 +18,15 @@ from tlmc.states import LocalStatus, TaskState as S
 
 
 class Gate:
-    """Quota gate fake: providers in `blocked` fail with a reset in 2030."""
+    """Quota gate fake: providers or roles in `blocked` fail with a reset in 2030."""
 
     def __init__(self, blocked=()):
         self.blocked = set(blocked)
-        self.calls: list[str] = []
+        self.calls: list[tuple[str, str | None]] = []
 
-    def check(self, provider: str) -> QuotaStatus:
-        self.calls.append(provider)
-        if provider in self.blocked:
+    def check(self, provider: str, role: str | None = None) -> QuotaStatus:
+        self.calls.append((provider, role))
+        if provider in self.blocked or (role is not None and role in self.blocked):
             return QuotaStatus(provider, False, [], "weekly remaining 1%", datetime(2030, 1, 1, tzinfo=UTC))
         return QuotaStatus(provider, True, [], None, None)
 

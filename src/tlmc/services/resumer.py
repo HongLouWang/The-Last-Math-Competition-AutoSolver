@@ -92,8 +92,10 @@ class Resumer:
             if self._alive(t):
                 continue
             if t.state == S.PAUSED_QUOTA:
-                provider = "gemini" if t.resume_stage == S.REVIEWING else "glm"
-                st = d.quota.check(provider)
+                is_review = t.resume_stage == S.REVIEWING
+                provider = "gemini" if is_review else "glm"
+                role = "reviewer" if is_review else "prover"
+                st = d.quota.check(provider, role=role)
                 if not st.ok:
                     retry = st.resume_after or now + timedelta(minutes=settings.resumer.unknown_reset_probe_minutes)
                     with session_scope(d.engine) as s:

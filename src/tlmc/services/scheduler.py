@@ -78,9 +78,10 @@ class Scheduler:
         pause = effective_pause(settings.pause, d.redis_state.get_pause())
         if pause != Pause.none:
             return self._skip(rep, f"pause {pause}")
-        st = d.quota.check("glm")
-        if not st.ok:
-            return self._skip(rep, f"glm quota: {st.reason}")
+        prover_st = d.quota.check("glm", role="prover")
+        triage_st = d.quota.check("glm", role="triage") if settings.triage.enabled else None
+        if not prover_st.ok and (triage_st is None or not triage_st.ok):
+            return self._skip(rep, f"glm quota: {prover_st.reason}")
         triage_running = d.redis_state.lock_held("triage")
         with session_scope(d.engine) as s:
             active = count_active(s)
@@ -95,7 +96,7 @@ class Scheduler:
         if not self._sync(rep):
             rep.skipped = "sync failed"
             return rep
-        if settings.triage.enabled and not triage_running:
+        if settings.triage.enabled and not triage_running and triage_st and triage_st.ok:
             with session_scope(d.engine) as s:
                 pending = has_unscored(s)
             if pending:
@@ -103,6 +104,10 @@ class Scheduler:
                 rep.triage_spawned = True
                 capacity -= 1
         if capacity <= 0:
+            return rep
+        if not prover_st.ok:
+            if not rep.triage_spawned:
+                rep.skipped = f"glm quota: {prover_st.reason}"
             return rep
         order = "triage" if settings.triage.enabled else "id"
         with session_scope(d.engine) as s:

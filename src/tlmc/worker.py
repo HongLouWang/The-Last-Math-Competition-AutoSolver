@@ -159,7 +159,8 @@ class Worker:
         self._move(S.PROVING, workspace_path=str(ws))
 
     def _gate(self, provider: str, stage: S) -> bool:
-        st = self.deps.quota.check(provider)
+        role = "reviewer" if stage == S.REVIEWING else "prover"
+        st = self.deps.quota.check(provider, role=role)
         if st.ok:
             return True
         self._move(S.PAUSED_QUOTA, resume_stage=stage, pause_reason=f"{provider} quota: {st.reason}",

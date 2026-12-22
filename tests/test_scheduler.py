@@ -85,3 +85,17 @@ def test_triage_enabled_waits_for_triage_before_dispatching(engine):
     with session_scope(engine) as s:
         tasks = s.query(Task).all()
         assert sorted(t.problem_id for t in tasks) == ["00000000002", "00000000003"]
+
+
+def test_per_role_quota_gates_triage_and_prover_independently(engine):
+    seed_problems(engine, ["00000000001", "00000000002"])
+    with session_scope(engine) as s:
+        s.get(Problem, "00000000001").triage_score = 0.8
+
+    sch1, _, sp1 = make(engine, cfg(max_parallel=4, triage=True), gate=Gate({"triage"}))
+    rep1 = sch1.tick()
+    assert not rep1.triage_spawned and len(rep1.dispatched) == 1 and sp1.triage == 0 and len(sp1.workers) == 1
+
+    sch2, _, sp2 = make(engine, cfg(max_parallel=4, triage=True), gate=Gate({"prover"}))
+    rep2 = sch2.tick()
+    assert rep2.triage_spawned and rep2.dispatched == [] and sp2.triage == 1 and sp2.workers == []

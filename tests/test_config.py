@@ -30,6 +30,28 @@ def test_unknown_key_is_rejected(tmp_path: Path):
         load_settings(p)
 
 
+def test_per_role_quota_thresholds_default_and_override(tmp_path: Path):
+    base = load_settings(repo_root() / "config.json")
+    for role in (None, "triage", "prover", "reviewer"):
+        assert base.quota.thresholds_for(role) == (0.05, 0.10)
+
+    data = json.loads((repo_root() / "config.json").read_text())
+    data["quota"]["triage"] = {"weekly_min": 0.20, "five_hour_min": 0.25}
+    data["quota"]["prover"] = {"weekly_min": 0.08}
+    data["quota"]["reviewer"] = {"five_hour_min": 0.15}
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(data))
+    s = load_settings(p)
+    assert s.quota.thresholds_for("triage") == (0.20, 0.25)
+    assert s.quota.thresholds_for("prover") == (0.08, 0.10)
+    assert s.quota.thresholds_for("reviewer") == (0.05, 0.15)
+
+    data["quota"]["triage"]["weekly_min"] = 1.5
+    p.write_text(json.dumps(data))
+    with pytest.raises(ValidationError):
+        load_settings(p)
+
+
 def test_secrets_are_masked(tmp_path: Path):
     p = tmp_path / "sk.json"
     p.write_text(json.dumps({

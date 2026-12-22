@@ -27,8 +27,8 @@ class Gate:
     def __init__(self, blocked=()):
         self.blocked = set(blocked)
 
-    def check(self, provider):
-        if provider in self.blocked:
+    def check(self, provider, role=None):
+        if provider in self.blocked or (role is not None and role in self.blocked):
             return QuotaStatus(provider, False, [], "weekly remaining 1%", datetime(2030, 1, 1, tzinfo=UTC))
         return QuotaStatus(provider, True, [], None, None)
 

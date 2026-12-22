@@ -9,7 +9,7 @@ from datetime import datetime
 
 from sqlalchemy import Engine
 
-from tlmc.config import Settings
+from tlmc.config import QuotaRole, Settings
 from tlmc.db.models import QuotaSnapshot
 from tlmc.db.session import session_scope
 from tlmc.quota.base import QuotaProbe, QuotaProbeError, QuotaReading, QuotaStatus, evaluate
@@ -39,7 +39,7 @@ class QuotaGate:
     def invalidate(self, provider: str) -> None:
         self._rs.r.delete(f"tlmc:cache:quota:{provider}")
 
-    def check(self, provider: str) -> QuotaStatus:
+    def check(self, provider: str, role: QuotaRole | None = None) -> QuotaStatus:
         cfg = self._settings_fn().quota
         cached = self._rs.cache_get(f"quota:{provider}")
         if cached is not None:
@@ -55,4 +55,5 @@ class QuotaGate:
                 with session_scope(self._engine) as s:
                     s.add_all(QuotaSnapshot(provider=r.provider, window=r.window,
                                             remaining_fraction=r.remaining, reset_at=r.reset_at) for r in readings)
-        return evaluate(provider, readings, cfg.weekly_min, cfg.five_hour_min)
+        weekly_min, five_hour_min = cfg.thresholds_for(role)
+        return evaluate(provider, readings, weekly_min, five_hour_min)

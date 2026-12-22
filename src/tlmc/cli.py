@@ -96,13 +96,17 @@ def quota() -> None:
     """Show GLM and Gemini quota against the configured thresholds."""
     from tlmc.wiring import build_quota_gate
 
-    gate = build_quota_gate(build_context())
+    ctx = build_context()
+    gate = build_quota_gate(ctx)
     for provider in ("glm", "gemini"):
         gate.invalidate(provider)
-        st = gate.check(provider)
+    for role, provider in (("triage", "glm"), ("prover", "glm"), ("reviewer", "gemini")):
+        st = gate.check(provider, role=role)
+        w_min, h_min = ctx.settings.quota.thresholds_for(role)
         windows = ", ".join(f"{r.window}={r.remaining:.0%} (reset {r.reset_at:%Y-%m-%d %H:%M}Z)" if r.reset_at
                             else f"{r.window}={r.remaining:.0%}" for r in st.readings)
-        typer.echo(f"{provider}: {'OK' if st.ok else 'BLOCKED'} {windows} {st.reason or ''}")
+        typer.echo(f"{role} ({provider}, min 5h={h_min:.0%} weekly={w_min:.0%}): "
+                   f"{'OK' if st.ok else 'BLOCKED'} {windows} {st.reason or ''}".rstrip())
 
 
 @app.command("worker", hidden=True)
@@ -258,7 +262,7 @@ def triage_batch() -> None:
         typer.echo("another triage batch is running")
         return
     try:
-        if not build_quota_gate(c).check("glm").ok:
+        if not build_quota_gate(c).check("glm", role="triage").ok:
             typer.echo("GLM quota below threshold; skipping triage")
             return
         s = load_settings()

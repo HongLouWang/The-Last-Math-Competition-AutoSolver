@@ -51,13 +51,34 @@ class ReviewCfg(_Strict):
     max_rounds: int = Field(30, ge=1)
 
 
+QuotaRole = Literal["triage", "prover", "reviewer"]
+
+
+class QuotaThresholdCfg(_Strict):
+    weekly_min: float | None = Field(None, ge=0, le=1)
+    five_hour_min: float | None = Field(None, ge=0, le=1)
+
+
 class QuotaCfg(_Strict):
     weekly_min: float = Field(0.05, ge=0, le=1)
     five_hour_min: float = Field(0.10, ge=0, le=1)
+    triage: QuotaThresholdCfg = QuotaThresholdCfg()
+    prover: QuotaThresholdCfg = QuotaThresholdCfg()
+    reviewer: QuotaThresholdCfg = QuotaThresholdCfg()
     glm_token_source: Literal["sk_json"] = "sk_json"
     glm_auth_header: Literal["raw", "bearer"] = "raw"
     glm_base_url: str = "https://api.z.ai"
     cache_seconds: int = Field(60, ge=0)
+
+    def thresholds_for(self, role: QuotaRole | None = None) -> tuple[float, float]:
+        """Return ``(weekly_min, five_hour_min)`` for ``role``, falling back to defaults."""
+        if role is None:
+            return self.weekly_min, self.five_hour_min
+        ov: QuotaThresholdCfg = getattr(self, role)
+        return (
+            self.weekly_min if ov.weekly_min is None else ov.weekly_min,
+            self.five_hour_min if ov.five_hour_min is None else ov.five_hour_min,
+        )
 
 
 class LeanCfg(_Strict):
