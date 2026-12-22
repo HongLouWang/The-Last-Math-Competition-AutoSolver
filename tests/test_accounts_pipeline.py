@@ -114,9 +114,9 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
                 (req.cwd / "result.json").write_text(json.dumps({"verdict": "proved", "main_theorem": "TLMC.P1.main"}))
                 return ok_result(lease.provider, session_id="thr_round1")
             if req.role == "reviewer":
-                return ok_result(lease.provider, session_id="conv_rev1", output=REJECT_VERDICT)
+                return ok_result(lease.provider, session_id="conv_rev1", text=REJECT_VERDICT)
             return fail_result(lease.provider, FailureKind.quota, code="codex_quota",
-                               reset_at=utcnow() + timedelta(hours=2), session_id="thr_round1")
+                               reset_at=utcnow() + timedelta(hours=2))
         return FakeAgentRunner(lease.provider, [step])
 
     deps = WorkerDeps(
@@ -196,7 +196,7 @@ def test_reviewer_rate_limit_immediate_failover(engine, tmp_path: Path):
                 return ok_result(lease.provider, session_id="sess_z1")
             if lease.account.name == "agy-primary":
                 return fail_result(lease.provider, FailureKind.rate_limit, code="429")
-            return ok_result(lease.provider, session_id="conv_ok", output=PASS_VERDICT)
+            return ok_result(lease.provider, session_id="conv_ok", text=PASS_VERDICT)
         return FakeAgentRunner(lease.provider, [step])
 
     deps = WorkerDeps(
