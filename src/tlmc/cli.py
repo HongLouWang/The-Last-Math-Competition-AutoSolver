@@ -37,9 +37,10 @@ def db_upgrade() -> None:
 def sync() -> None:
     """Sync the upstream problem set into PostgreSQL."""
     from tlmc.sync.run import run_sync
+    from tlmc.wiring import build_account_pool
 
     c = build_context()
-    res = run_sync(c.engine, c.settings, c.mirror, c.gh)
+    res = run_sync(c.engine, c.settings, c.mirror, c.gh, account_pool=build_account_pool(c))
     typer.echo(f"upstream {res.upstream_sha[:12]}: new={res.counts.new} newly_solved={res.counts.newly_solved} "
                f"statement_changed={res.counts.statement_changed} foreign_pr={res.counts.foreign_pr}")
 
@@ -254,7 +255,7 @@ def triage_batch() -> None:
     from tlmc.config import load_settings
     from tlmc.paths import var_dir
     from tlmc.triage import run_triage_batch
-    from tlmc.wiring import build_quota_gate
+    from tlmc.wiring import build_account_pool, build_quota_gate, runner_for_lease
 
     c = build_context()
     owner = f"triage:{os.getpid()}"
@@ -262,12 +263,17 @@ def triage_batch() -> None:
         typer.echo("another triage batch is running")
         return
     try:
-        if not build_quota_gate(c).check("glm", role="triage").ok:
+        pool = build_account_pool(c)
+        if not pool.has_agent_accounts() and not build_quota_gate(c).check("glm", role="triage").ok:
             typer.echo("GLM quota below threshold; skipping triage")
             return
         s = load_settings()
         runner = ZCodeRunner(s.prover, reasoning_level=s.triage.reasoning_level)
-        typer.echo(f"triaged {run_triage_batch(c.engine, runner, s, c.redis_state, var_dir() / 'triage')} problems")
+        n = run_triage_batch(
+            c.engine, runner, s, c.redis_state, var_dir() / "triage",
+            account_pool=pool, runner_factory=lambda lease: runner_for_lease(load_settings(), lease),
+        )
+        typer.echo(f"triaged {n} problems")
     finally:
         c.redis_state.release_lock("triage", owner)
 
@@ -324,10 +330,23 @@ def run_pr_tracker_cmd() -> None:
     from tlmc.config import load_settings
     from tlmc.services.loop import run_loop
     from tlmc.services.pr_tracker import poll_once
+    from tlmc.wiring import build_account_pool
 
     ctx, stop = _service_setup()
-    run_loop("pr-tracker", lambda: poll_once(ctx.engine, ctx.gh, load_settings().upstream_repo),
+    pool = build_account_pool(ctx)
+    run_loop("pr-tracker", lambda: poll_once(ctx.engine, ctx.gh, load_settings().upstream_repo, account_pool=pool),
              lambda: load_settings().pr_tracker.poll_minutes * 60, stop)
+
+
+@run_app.command("account-manager")
+def run_account_manager_cmd() -> None:
+    from tlmc.config import load_settings
+    from tlmc.services.account_manager import AccountManagerService, run_account_manager
+    from tlmc.wiring import build_account_pool
+
+    ctx, stop = _service_setup()
+    svc = AccountManagerService(build_account_pool(ctx), load_settings)
+    run_account_manager(svc, stop)
 
 
 @run_app.command("archiver")
