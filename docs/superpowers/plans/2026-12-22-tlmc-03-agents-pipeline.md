@@ -2039,7 +2039,7 @@ from tlmc.db.repo import ProblemSnapshot, create_task, upsert_problems
 from tlmc.db.session import session_scope, utcnow
 from tlmc.quota.base import QuotaStatus
 from tlmc.redis_state import RedisState
-from tlmc.states import TaskState
+from tlmc.states import Pause, TaskState
 from tlmc.worker import Worker, WorkerDeps
 
 pytestmark = pytest.mark.integration
@@ -2166,7 +2166,7 @@ def test_crash_increments_counter(setup, engine):
 def test_stop_pause_interrupts(setup, engine):
     tid, make, _ = setup
     w = make([], [])
-    w.deps.redis_state.set_pause("stop")
+    w.deps.redis_state.set_pause(Pause.stop)
     assert w.run() == TaskState.PAUSED_MANUAL
 
 
