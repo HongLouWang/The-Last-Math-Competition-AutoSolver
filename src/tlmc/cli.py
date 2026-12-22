@@ -91,5 +91,64 @@ def pause(level: Pause) -> None:
     typer.echo(f"redis pause set to {level}")
 
 
+@app.command("quota")
+def quota() -> None:
+    """Show GLM and Gemini quota against the configured thresholds."""
+    from tlmc.wiring import build_quota_gate
+
+    gate = build_quota_gate(build_context())
+    for provider in ("glm", "gemini"):
+        gate.invalidate(provider)
+        st = gate.check(provider)
+        windows = ", ".join(f"{r.window}={r.remaining:.0%} (reset {r.reset_at:%Y-%m-%d %H:%M}Z)" if r.reset_at
+                            else f"{r.window}={r.remaining:.0%}" for r in st.readings)
+        typer.echo(f"{provider}: {'OK' if st.ok else 'BLOCKED'} {windows} {st.reason or ''}")
+
+
+@app.command("worker", hidden=True)
+def worker(task_id: str) -> None:
+    """Run the worker for one task (spawned by the scheduler/resumer)."""
+    import uuid
+
+    from tlmc.services.submit_wiring import maybe_submitter
+    from tlmc.wiring import build_worker_deps
+    from tlmc.worker import Worker
+
+    ctx = build_context()
+    final = Worker(uuid.UUID(task_id), build_worker_deps(ctx, maybe_submitter(ctx))).run()
+    typer.echo(f"task {task_id} -> {final}")
+
+
+@task_app.command("show")
+def task_show(task_id: str) -> None:
+    import uuid
+
+    from tlmc.db.models import Event, Round
+
+    c = build_context()
+    with session_scope(c.engine) as s:
+        t = s.get(Task, uuid.UUID(task_id))
+        if t is None:
+            raise typer.Exit(code=1)
+        typer.echo(f"task {t.id}\nproblem {t.problem_id}\nstate {t.state} (resume {t.resume_stage})\n"
+                   f"round {t.round}\noutcome {t.outcome}\nzcode session {t.zcode_session_id}\n"
+                   f"workspace {t.workspace_path}\npause {t.pause_reason} until {t.resume_after}")
+        for r in s.scalars(select(Round).where(Round.task_id == t.id).order_by(Round.n)):
+            typer.echo(f"  round {r.n}: {r.status} check_ok={(r.check_result or {}).get('ok')} "
+                       f"review={r.review_report_path}")
+        for e in s.scalars(select(Event).where(Event.task_id == t.id).order_by(Event.id)):
+            typer.echo(f"  {e.ts:%Y-%m-%d %H:%M:%S} {e.type} {e.payload}")
+
+
+@task_app.command("start")
+def task_start(problem_id: str) -> None:
+    """Create a task for one problem and run it in the foreground (smoke testing)."""
+    from tlmc.db.repo import create_task
+
+    with session_scope(build_context().engine) as s:
+        tid = create_task(s, problem_id).id
+    typer.echo(f"created task {tid}")
+    worker(str(tid))
+
 if __name__ == "__main__":
     app()
