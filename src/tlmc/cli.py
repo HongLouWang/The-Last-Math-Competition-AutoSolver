@@ -150,5 +150,68 @@ def task_start(problem_id: str) -> None:
     typer.echo(f"created task {tid}")
     worker(str(tid))
 
+ctx_app = typer.Typer(help="Read-only queries over archived agent context")
+app.add_typer(ctx_app, name="ctx")
+
+
+@ctx_app.command("search")
+def ctx_search(
+    query: str,
+    problem: str | None = typer.Option(None, "--problem", help="11-digit problem id"),
+    task: str | None = typer.Option(None, "--task", help="task uuid"),
+    agent: str | None = typer.Option(None, "--agent", help="zcode | agy"),
+    kind: str | None = typer.Option(None, "--kind", help="thinking | text | tool_call | tool_result"),
+    limit: int = typer.Option(20, "--limit"),
+) -> None:
+    """Full-text search over all archived agent steps."""
+    from tlmc import ctx
+
+    with session_scope(build_context().engine) as s:
+        hits = ctx.search(s, query, problem=problem, task=task, agent=agent, kind=kind, limit=limit)
+    for h in hits:
+        typer.echo(f"run {h.run_id} step {h.step_idx} [{h.kind}] {h.agent}/{h.role} problem {h.problem_id} "
+                   f"task {h.task_id} round {h.round_n}\n    {h.snippet}")
+    if not hits:
+        typer.echo("no matches")
+
+
+@ctx_app.command("show")
+def ctx_show(run_id: int, steps: str | None = typer.Option(None, "--steps", help="range a..b")) -> None:
+    """Print the steps of one agent run."""
+    from tlmc import ctx
+
+    with session_scope(build_context().engine) as s:
+        run, rows = ctx.show(s, run_id, *ctx.parse_range(steps))
+    if run is None:
+        typer.echo(f"agent run {run_id} not found")
+        raise typer.Exit(code=1)
+    typer.echo(f"run {run.id} {run.role}/{run.agent} session {run.session_id} task {run.task_id} "
+               f"round {run.round_n} archive {run.archive_path}")
+    for st in rows:
+        typer.echo(f"--- step {st.step_idx} [{st.kind}] {st.ts or ''}\n{st.content}")
+
+
+@ctx_app.command("history")
+def ctx_history(problem_id: str) -> None:
+    """All previous attempts on one problem."""
+    from tlmc import ctx
+
+    with session_scope(build_context().engine) as s:
+        typer.echo(ctx.history(s, problem_id))
+
+
+@ctx_app.command("files")
+def ctx_files(task_id: str) -> None:
+    """List archived files of one task."""
+    from tlmc import ctx
+
+    with session_scope(build_context().engine) as s:
+        rows = ctx.files(s, task_id)
+    for a in rows:
+        typer.echo(f"run {a.agent_run_id} [{a.kind}] {a.bytes} B {a.path}")
+    if not rows:
+        typer.echo("no archived files")
+
+
 if __name__ == "__main__":
     app()
