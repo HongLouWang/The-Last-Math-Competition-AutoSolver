@@ -1,5 +1,5 @@
 {
-  "max_parallel": 2,
+  "max_parallel": 4,
   "adaptive_concurrency": true,
   "pause": "none",
   "dry_run": true,
