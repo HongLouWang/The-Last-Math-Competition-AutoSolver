@@ -1,0 +1,12 @@
+# Deployment
+
+Container compose dir on the host: `/opt/the-last-math-competition-autoresolver/`.
+
+1. Append `deploy/Dockerfile.tlmc.snippet` to the host `Dockerfile` (before `ENTRYPOINT`).
+2. Build with the pinned toolchain from `config.json` (`lean.toolchain`):
+   `docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1 && docker compose up -d`
+3. Inside the container: create the venv and install the package:
+   `cd /The-Last-Math-Competition-AutoResolver && python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
+4. Copy secrets (never via git): `scp -P 2208 SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json`
+   then `chmod 600` it inside the container.
+5. `tlmc db upgrade` then `tlmc sync`.
