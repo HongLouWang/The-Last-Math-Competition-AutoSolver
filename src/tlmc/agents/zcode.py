@@ -101,10 +101,18 @@ class ZCodeRunner:
 
     def run(self, req: AgentRequest) -> AgentResult:
         env = os.environ.copy()
-        db = self.db_for(req.cwd)
+        if req.env_overrides:
+            env.update(req.env_overrides)
+        zcode_home = Path(env["ZCODE_HOME"]) if req.env_overrides and "ZCODE_HOME" in req.env_overrides else None
+        active_db = (
+            req.cwd / ".tlmc" / "zcode-db.sqlite"
+            if self.cfg.session_db_per_task
+            else ((zcode_home / "cli" / "db" / "db.sqlite") if zcode_home else self._db)
+        )
+        active_log_dir = (zcode_home / "cli" / "log") if zcode_home else self._log_dir
         if self.cfg.session_db_per_task:
-            db.parent.mkdir(parents=True, exist_ok=True)
-            env["ZCODE_SESSION_DB_PATH"] = str(db)
+            active_db.parent.mkdir(parents=True, exist_ok=True)
+            env["ZCODE_SESSION_DB_PATH"] = str(active_db)
         args = self.build_command(req)
         log_dir = req.log_dir or (req.cwd / ".tlmc" / "logs")
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -112,15 +120,23 @@ class ZCodeRunner:
         res = self._run(args, cwd=req.cwd, env=env, timeout_s=req.timeout_s, cancel=req.cancel,
                         stdout_path=log_dir / f"zcode-{req.role}-{stamp}.out",
                         stderr_path=log_dir / f"zcode-{req.role}-{stamp}.err")
-        session = req.resume_session or find_session_for_cwd(db, req.cwd, res.started_at)
-        failures = scan_zcode_failures(self._log_dir, res.started_at - timedelta(seconds=5), session) if session else []
+        parsed_out: dict = {}
+        try:
+            maybe_obj = json.loads(res.stdout) if res.stdout.lstrip().startswith("{") else {}
+            if isinstance(maybe_obj, dict):
+                parsed_out = maybe_obj
+        except json.JSONDecodeError:
+            parsed_out = {}
+        session = req.resume_session or parsed_out.get("sessionId") or find_session_for_cwd(active_db, req.cwd, res.started_at)
+        failures = scan_zcode_failures(active_log_dir, res.started_at - timedelta(seconds=5), session) if session else []
         kind, code, reset = classify_zcode(res, failures)
         tin = tout = None
-        if session and db.exists():
-            sel = read_model_selection(db, session) or {}
+        if session and active_db.exists():
+            sel = read_model_selection(active_db, session) or {}
             level = (sel.get("options") or {}).get("reasoningLevel")
             if kind is None and (sel.get("modelId") != self.cfg.model or level != self._level):
                 kind, code = FailureKind.crash, "model_mismatch"
-            tin, tout = sum_tokens(db, session, res.started_at)
+            tin, tout = sum_tokens(active_db, session, res.started_at)
+        output_text = parsed_out["response"] if isinstance(parsed_out.get("response"), str) else res.stdout
         return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
-                           res.stdout, res.started_at, res.ended_at, tin, tout)
+                           output_text, res.started_at, res.ended_at, tin, tout)

@@ -163,7 +163,7 @@ def ctx_search(
     query: str,
     problem: str | None = typer.Option(None, "--problem", help="11-digit problem id"),
     task: str | None = typer.Option(None, "--task", help="task uuid"),
-    agent: str | None = typer.Option(None, "--agent", help="zcode | agy"),
+    agent: str | None = typer.Option(None, "--agent", help="zcode | agy | codex"),
     kind: str | None = typer.Option(None, "--kind", help="thinking | text | tool_call | tool_result"),
     limit: int = typer.Option(20, "--limit"),
 ) -> None:

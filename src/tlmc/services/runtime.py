@@ -36,4 +36,13 @@ def build_resumer(ctx: AppContext, spawner: Spawner) -> Resumer:
 
 
 def archive_roots() -> ArchiveRoots:
-    return ArchiveRoots(archive=archive_dir(), zcode_cli=ZCODE_HOME / "cli", agy_home=AGY_HOME)
+    from pathlib import Path
+    from tlmc.paths import accounts_dir
+
+    return ArchiveRoots(
+        archive=archive_dir(),
+        zcode_cli=ZCODE_HOME / "cli",
+        agy_home=AGY_HOME,
+        accounts_base=accounts_dir(),
+        codex_home=Path.home() / ".codex",
+    )

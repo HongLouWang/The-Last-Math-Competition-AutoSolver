@@ -55,3 +55,26 @@ def test_other_failure_is_crash(tmp_path: Path):
     res = AgyRunner(ReviewerCfg(), tmp_path / "s.json", runner=fake("", rc=1, stderr="boom")).run(
         AgentRequest("reviewer", "r", tmp_path, 60))
     assert res.failure == FailureKind.crash
+
+
+def test_agy_runner_managed_prover_uses_no_server_and_omits_review_schema(tmp_path: Path):
+    now = datetime(2026, 12, 23, 3, 0, tzinfo=UTC)
+    captured = {}
+
+    def fake_run(args, env=None, **kw):
+        captured["args"] = args
+        captured["env"] = env
+        return CmdResult(args, 0, '{"status":"SUCCESS","conversation_id":"conv_2","response":"done"}', "", False, False, now, now)
+
+    runner = AgyRunner(ReviewerCfg(), tmp_path / "review.schema.json", runner=fake_run)
+    req = AgentRequest(
+        "prover", "Continue proof", tmp_path, 600, resume_session="conv_1",
+        env_overrides={"HOME": "/sbx/home", "TLMC_AGY_MANAGED": "1"},
+    )
+    res = runner.run(req)
+    assert res.ok
+    assert "--no-server" in captured["args"]
+    assert "--resume" in captured["args"]
+    assert "--json-schema" not in captured["args"]
+    assert "--project" not in captured["args"]
+    assert captured["env"]["HOME"] == "/sbx/home"

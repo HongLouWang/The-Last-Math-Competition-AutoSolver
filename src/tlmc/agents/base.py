@@ -27,6 +27,7 @@ class AgentRequest:
     resume_session: str | None = None
     cancel: threading.Event | None = None
     log_dir: Path | None = None
+    env_overrides: dict[str, str] | None = None
 
 
 @dataclass

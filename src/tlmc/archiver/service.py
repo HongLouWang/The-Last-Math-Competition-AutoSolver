@@ -11,6 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import Engine, delete, select
 
+from tlmc.archiver.codex import codex_steps, copy_codex_run
 from tlmc.archiver.sources import (copy_agy_conversation, copy_file, copy_zcode_extras, export_zcode_session,
                                    snapshot_workspace)
 from tlmc.archiver.steps import Step, agy_steps, zcode_steps
@@ -28,6 +29,8 @@ class ArchiveRoots:
     archive: Path
     zcode_cli: Path
     agy_home: Path
+    accounts_base: Path | None = None
+    codex_home: Path | None = None
 
 
 def classify(rel: Path) -> str:
@@ -70,34 +73,51 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         run = s.get(AgentRun, run_id)
         if run is None:
             return 0
+        acct_id = run.account_id
         task = s.get(Task, run.task_id) if run.task_id else None
         rnd = (s.scalar(select(Round).where(Round.task_id == run.task_id, Round.n == run.round_n))
                if task is not None else None)
         round_info = ({"n": rnd.n, "status": rnd.status, "check_result": rnd.check_result,
                        "review_verdict": rnd.review_verdict, "review_report_path": rnd.review_report_path,
-                       "gemini_conversation_id": rnd.gemini_conversation_id} if rnd is not None else None)
+                       "gemini_conversation_id": rnd.gemini_conversation_id,
+                       "reviewer_provider": rnd.reviewer_provider, "reviewer_model": rnd.reviewer_model,
+                       "reviewer_session_id": rnd.reviewer_session_id} if rnd is not None else None)
     base = round_dir(roots, run, task.problem_id if task else None)
     tag = f"run-{run.id}"
     cwd = Path(run.cwd) if run.cwd else None
+    sbx_home = (roots.accounts_base / run.agent / str(acct_id) / "home") if (acct_id and roots.accounts_base) else None
     files: list[tuple[Path, str]] = []
     steps: list[Step] = []
     if run.agent == "zcode" and run.session_id:
         out = base / "zcode" / tag
+        z_cli = (sbx_home / ".zcode" / "cli") if (sbx_home and (sbx_home / ".zcode" / "cli").is_dir()) else roots.zcode_cli
         task_db = cwd / ".tlmc" / "zcode-db.sqlite" if cwd else None
-        db = task_db if task_db is not None and task_db.exists() else roots.zcode_cli / "db" / "db.sqlite"
+        db = task_db if task_db is not None and task_db.exists() else z_cli / "db" / "db.sqlite"
         if db.exists():
             steps = zcode_steps(export_zcode_session(db, run.session_id, run.started_at, out))
-        copy_zcode_extras(roots.zcode_cli, run.session_id, cwd, out, run.started_at)
+        copy_zcode_extras(z_cli, run.session_id, cwd, out, run.started_at)
         files += _collect(out)
     elif run.agent == "agy" and run.session_id:
         out = base / "agy" / tag
-        transcript = copy_agy_conversation(roots.agy_home, run.session_id, out)
+        a_home = (sbx_home / ".gemini") if (sbx_home and (sbx_home / ".gemini").is_dir()) else roots.agy_home
+        transcript = copy_agy_conversation(a_home, run.session_id, out)
         if transcript is not None:
             steps = agy_steps(transcript)
-        logs = cwd.parent / f"logs-{run.round_n}" if cwd else None
+        logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         if logs is not None and logs.is_dir():
             for f in sorted(logs.iterdir()):
                 copy_file(f, out / "cli-logs" / f.name)
+        files += _collect(out)
+    elif run.agent == "codex":
+        out = base / "codex" / tag
+        c_home = (
+            (sbx_home / ".codex")
+            if (sbx_home and (sbx_home / ".codex").is_dir())
+            else (roots.codex_home or (Path.home() / ".codex"))
+        )
+        logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
+        for tr in copy_codex_run(c_home, run.session_id, logs, out, since=run.started_at):
+            steps += codex_steps(tr)
         files += _collect(out)
     if task is not None and run.role == "prover" and task.workspace_path and Path(task.workspace_path).is_dir():
         snap = base / "workspace" / f"{tag}.tar.zst"

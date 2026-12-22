@@ -58,10 +58,16 @@ class AgyRunner:
         args = ["agy", "-p", req.prompt, "--model", self.cfg.model]
         if self.cfg.effort:  # spike S4: never combine --effort with a tier-suffixed model id
             args += ["--effort", self.cfg.effort]
-        args += ["--output-format", "json", "--json-schema", str(self._schema),
-                "--print-timeout", f"{int(req.timeout_s)}s", "--dangerously-skip-permissions"]
-        if self.cfg.isolated_project:
-            args += ["--project", "tlmc-review"]
+        if req.env_overrides and req.env_overrides.get("TLMC_AGY_MANAGED") == "1":
+            args += ["--no-server"]
+        if req.resume_session and req.role != "reviewer":
+            args += ["--resume", req.resume_session]
+        args += ["--output-format", "json", "--print-timeout", f"{int(req.timeout_s)}s",
+                 "--dangerously-skip-permissions"]
+        if req.role == "reviewer":
+            args += ["--json-schema", str(self._schema)]
+            if self.cfg.isolated_project:
+                args += ["--project", "tlmc-review"]
         return args
 
     def _reset_from_probe(self) -> datetime | None:
@@ -78,7 +84,8 @@ class AgyRunner:
         args = self.build_command(req)
         log_dir = req.log_dir or (req.cwd / ".tlmc-logs")
         log_dir.mkdir(parents=True, exist_ok=True)
-        res = self._run(args, cwd=req.cwd, timeout_s=req.timeout_s + 300, cancel=req.cancel,
+        env = {**os.environ, **req.env_overrides} if req.env_overrides else None
+        res = self._run(args, cwd=req.cwd, env=env, timeout_s=req.timeout_s + 300, cancel=req.cancel,
                         stdout_path=log_dir / "agy.out", stderr_path=log_dir / "agy.err")
         parsed = parse_print_result(res.stdout)
         session = parsed.get("conversation_id") if parsed else None
