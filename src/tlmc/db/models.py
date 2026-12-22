@@ -36,6 +36,37 @@ class Base(DeclarativeBase):
     metadata = MetaData(schema=SCHEMA)
 
 
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    provider: Mapped[str] = mapped_column(String(16), index=True)
+    subject: Mapped[str | None] = mapped_column(String(128))
+    roles: Mapped[list] = mapped_column(JsonB, default=list, server_default=text("'[]'::jsonb"))
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    status: Mapped[str] = mapped_column(String(24), default="active", index=True)
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    cooldown_until: Mapped[datetime | None] = mapped_column(TS)
+    consecutive_rate_limits: Mapped[int] = mapped_column(Integer, default=0)
+    max_concurrent: Mapped[int] = mapped_column(Integer, default=2)
+    weekly_min: Mapped[float | None] = mapped_column(Float)
+    five_hour_min: Mapped[float | None] = mapped_column(Float)
+    daily_token_limit: Mapped[int | None] = mapped_column(BigInteger)
+    weekly_token_limit: Mapped[int | None] = mapped_column(BigInteger)
+    daily_request_limit: Mapped[int | None] = mapped_column(Integer)
+    encrypted_credentials: Mapped[str] = mapped_column(Text)
+    credentials_sha256: Mapped[str] = mapped_column(String(64))
+    credentials_version: Mapped[int] = mapped_column(Integer, default=1)
+    token_expires_at: Mapped[datetime | None] = mapped_column(TS)
+    last_refreshed_at: Mapped[datetime | None] = mapped_column(TS)
+    last_quota_at: Mapped[datetime | None] = mapped_column(TS)
+    last_used_at: Mapped[datetime | None] = mapped_column(TS)
+    metadata_json: Mapped[dict] = mapped_column(JsonB, default=dict, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TS, server_default=func.now(), onupdate=func.now())
+
+
 class Problem(Base):
     __tablename__ = "problems"
 
@@ -82,6 +113,10 @@ class Task(Base):
     outcome: Mapped[str | None] = mapped_column(String(16))
     round: Mapped[int] = mapped_column(Integer, default=1)
     zcode_session_id: Mapped[str | None] = mapped_column(String(64))
+    prover_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id"), index=True)
+    prover_provider: Mapped[str | None] = mapped_column(String(16))
+    prover_model: Mapped[str | None] = mapped_column(String(64))
+    prover_session_id: Mapped[str | None] = mapped_column(String(64))
     workspace_path: Mapped[str | None] = mapped_column(Text)
     pid: Mapped[int | None] = mapped_column(Integer)
     crash_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -104,6 +139,10 @@ class Round(Base):
     status: Mapped[str] = mapped_column(String(24), default="proving")
     check_result: Mapped[dict | None] = mapped_column(JsonB)
     gemini_conversation_id: Mapped[str | None] = mapped_column(String(64))
+    reviewer_account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id"))
+    reviewer_provider: Mapped[str | None] = mapped_column(String(16))
+    reviewer_model: Mapped[str | None] = mapped_column(String(64))
+    reviewer_session_id: Mapped[str | None] = mapped_column(String(64))
     review_verdict: Mapped[dict | None] = mapped_column(JsonB)
     review_report_path: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
@@ -116,6 +155,7 @@ class AgentRun(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     task_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tasks.id"), index=True)
     round_n: Mapped[int | None] = mapped_column(Integer)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id"), index=True)
     agent: Mapped[str] = mapped_column(String(16))
     role: Mapped[str] = mapped_column(String(16))
     session_id: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -168,6 +208,7 @@ class QuotaSnapshot(Base):
     __tablename__ = "quota_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id"), index=True)
     provider: Mapped[str] = mapped_column(String(16))
     window: Mapped[str] = mapped_column(String(16))
     remaining_fraction: Mapped[float] = mapped_column(Float)
@@ -181,6 +222,7 @@ class Submission(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tasks.id"), unique=True)
     problem_id: Mapped[str] = mapped_column(ForeignKey("problems.id"), index=True)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("accounts.id"))
     branch: Mapped[str] = mapped_column(String(100))
     submission_dir: Mapped[str] = mapped_column(Text)
     commit_sha: Mapped[str | None] = mapped_column(String(40))

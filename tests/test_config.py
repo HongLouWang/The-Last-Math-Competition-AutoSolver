@@ -79,3 +79,19 @@ def test_secrets_derived_from_shared_layout(tmp_path: Path):
     assert sec.zai_oauth_token.get_secret_value() == "zkey"
     assert sec.github_token is None
     assert "pw" not in repr(sec)
+
+
+def test_multi_provider_fallback_chains_and_accounts_defaults(tmp_path: Path):
+    data = json.loads((repo_root() / "config.json").read_text(encoding="utf-8"))
+    data["prover"]["fallbacks"] = [{"cli": "codex", "model": "gpt-5.4", "effort": "high"}]
+    data["reviewer"]["fallbacks"] = [{"cli": "codex", "model": "gpt-5.4", "effort": "high"}]
+    data["accounts"] = {"selection_policy": "most_headroom", "refresh_interval_seconds": 180}
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(data), encoding="utf-8")
+
+    s = load_settings(p)
+    assert s.review.require_distinct_provider is True
+    assert s.accounts.selection_policy == "most_headroom"
+    assert s.accounts.refresh_interval_seconds == 180
+    p_chain = s.prover.chain()
+    assert [(x.cli, x.model) for x in p_chain] == [("zcode", s.prover.model), ("codex", "gpt-5.4")]

@@ -42,3 +42,30 @@ def test_only_one_open_task_per_problem(engine):
             s.add(Task(problem_id="00000000002", state="QUEUED"))
     with session_scope(engine) as s:
         s.add(Task(id=uuid.uuid4(), problem_id="00000000002", state="ABORTED"))  # completed tasks are fine
+
+
+def test_accounts_table_and_foreign_key_columns_exist(engine):
+    from sqlalchemy import inspect
+    from tlmc.db.models import Account
+
+    with session_scope(engine) as s:
+        acct = Account(
+            name="glm-1",
+            provider="zcode",
+            subject="user@z.ai",
+            roles=["triage", "prover"],
+            priority=10,
+            max_concurrent=2,
+            encrypted_credentials="v1:default:aa:bb",
+            credentials_sha256="0" * 64,
+        )
+        s.add(acct)
+        s.flush()
+        assert acct.id is not None
+
+    insp = inspect(engine)
+    schema = engine.get_execution_options().get("schema_translate_map", {}).get("tlmc", "tlmc")
+    task_cols = {c["name"] for c in insp.get_columns("tasks", schema=schema)}
+    assert {"prover_account_id", "prover_provider", "prover_model", "prover_session_id"} <= task_cols
+    round_cols = {c["name"] for c in insp.get_columns("rounds", schema=schema)}
+    assert {"reviewer_account_id", "reviewer_provider", "reviewer_model", "reviewer_session_id"} <= round_cols

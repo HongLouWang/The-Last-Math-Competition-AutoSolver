@@ -31,3 +31,7 @@ def lean_template_dir() -> Path:
 
 def templates_dir() -> Path:
     return repo_root() / "templates"
+
+
+def accounts_dir() -> Path:
+    return var_dir() / "accounts"
