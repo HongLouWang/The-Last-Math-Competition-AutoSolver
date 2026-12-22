@@ -16,8 +16,8 @@
 - Secrets only in `SK/sk.json` (git-ignored); loaded into `pydantic.SecretStr`; never logged or echoed.
 - Runtime data only under `var/` (git-ignored).
 - PostgreSQL database `RSI-The-Last-Math-Competition`, schema `tlmc`. Redis key prefix `tlmc:`.
-- `config.json` defaults (verbatim from spec §11): `max_parallel` 8, `adaptive_concurrency` true, `pause` "none", `github_id` "HongLouWang", `fork_repo` "HongLouWang/The-Last-Math-Competition", `upstream_repo` "RSI-Labs/The-Last-Math-Competition", `triage.enabled` true, `triage.batch_size` 50, `prover.model` "GLM-5.4", `prover.timeout_hours` 48, `reviewer.model` "gemini-4-carbon-high", `reviewer.effort` "max", `reviewer.timeout_hours` 6, `review.mode` "layered_with_prior", `review.max_rounds` 30, `quota.weekly_min` 0.05, `quota.five_hour_min` 0.10, `lean.build_semaphore` 3, `submit.mode` "auto", `submit.recheck_upstream` true, `submit.max_prs_per_hour` 6, `pr_tracker.poll_minutes` 10, `resumer.interval_seconds` 60, `resumer.max_crash_retries` 3.
-- Values decided in Plan 0 (`docs/superpowers/spikes/2026-12-22-spike-results.md`, "Decisions summary") override the defaults above for: `prover.reasoning_level`, `prover.session_db_per_task`, `quota.glm_auth_header`, `reviewer.isolated_project`, `lean.toolchain`, `lean.mathlib_tag`.
+- `config.json` defaults (verbatim from spec §11): `max_parallel` 8, `adaptive_concurrency` true, `pause` "none", `github_id` "HongLouWang", `fork_repo` "HongLouWang/The-Last-Math-Competition", `upstream_repo` "RSI-Labs/The-Last-Math-Competition", `triage.enabled` true, `triage.batch_size` 50, `prover.model` "GLM-5.4", `prover.timeout_hours` 48, `reviewer.model` "gemini-4-carbon-high", `reviewer.effort` null (Carbon "High" is the top tier; spike S4), `reviewer.timeout_hours` 6, `review.mode` "layered_with_prior", `review.max_rounds` 30, `quota.weekly_min` 0.05, `quota.five_hour_min` 0.10, `lean.build_semaphore` 3, `submit.mode` "auto", `submit.recheck_upstream` true, `submit.max_prs_per_hour` 6, `pr_tracker.poll_minutes` 10, `resumer.interval_seconds` 60, `resumer.max_crash_retries` 3.
+- Values decided in Plan 0 (`docs/superpowers/spikes/2026-12-22-spike-results.md`, "Decisions summary") override the defaults above for: `prover.reasoning_level`, `prover.session_db_per_task`, `quota.glm_auth_header`, `reviewer.effort`, `reviewer.isolated_project`, `lean.toolchain`, `lean.mathlib_tag`.
 
 ---
 
@@ -202,9 +202,9 @@ class ProverCfg(_Strict):
 class ReviewerCfg(_Strict):
     cli: Literal["agy"] = "agy"
     model: str = "gemini-4-carbon-high"
-    effort: str = "max"
+    effort: str | None = None  # Carbon tier is part of the model id; agy rejects --effort with it (spike S4)
     timeout_hours: float = Field(6, gt=0)
-    isolated_project: bool = False
+    isolated_project: bool = True
 
 
 class ReviewCfg(_Strict):
@@ -337,7 +337,7 @@ summary" table from `docs/superpowers/spikes/2026-12-22-spike-results.md`:
   "upstream_repo": "RSI-Labs/The-Last-Math-Competition",
   "triage": { "enabled": true, "batch_size": 50, "reasoning_level": "low" },
   "prover": { "cli": "zcode", "model": "GLM-5.4", "reasoning_level": "max", "timeout_hours": 48, "session_db_per_task": false },
-  "reviewer": { "cli": "agy", "model": "gemini-4-carbon-high", "effort": "max", "timeout_hours": 6, "isolated_project": false },
+  "reviewer": { "cli": "agy", "model": "gemini-4-carbon-high", "effort": null, "timeout_hours": 6, "isolated_project": true },
   "review": { "mode": "layered_with_prior", "max_rounds": 30 },
   "quota": { "weekly_min": 0.05, "five_hour_min": 0.10, "glm_token_source": "sk_json", "glm_auth_header": "bearer", "glm_base_url": "https://api.z.ai", "cache_seconds": 60 },
   "lean": { "toolchain": "leanprover/lean4:<tag>", "mathlib_tag": "<tag>", "build_semaphore": 3 },

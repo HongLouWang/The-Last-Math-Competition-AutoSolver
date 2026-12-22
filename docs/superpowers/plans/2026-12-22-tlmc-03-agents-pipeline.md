@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Prover: `zcode -p … --mode yolo --json`, model `GLM-5.4`, highest reasoning level (`prover.reasoning_level`, verified per run from ZCode's DB).
-- Reviewer: `agy -p … --model gemini-4-carbon-high --effort max --output-format json --json-schema templates/review.schema.json --dangerously-skip-permissions`, new conversation each round, sandbox contains no ZCode memory/transcripts/`result.json`/`tlmc ctx` access.
+- Reviewer: `agy -p … --model gemini-4-carbon-high --output-format json --json-schema templates/review.schema.json --dangerously-skip-permissions`, new conversation each round, sandbox contains no ZCode memory/transcripts/`result.json`/`tlmc ctx` access.
 - Quota gate per provider: weekly remaining ≥ `quota.weekly_min` (0.05) and 5-hour remaining ≥ `quota.five_hour_min` (0.10). Never call `POST /api/v1/coding-plan/reset/status`.
 - ZCode quota codes `1308`/`1310` → `PAUSED_QUOTA`; `1302`/`1313` → adaptive concurrency back-off. Reset times in ZCode messages are UTC+8.
 - Allowed axioms: `propext`, `Classical.choice`, `Quot.sound`. Forbidden tokens: `sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, `extern`, `opaque`.
@@ -882,7 +882,7 @@ def test_success_and_command(tmp_path: Path):
     assert res.ok and res.session_id == "c-1" and res.output_text == "{\"pass\": true}"
     assert (res.input_tokens, res.output_tokens) == (10, 3)
     a = run.args
-    assert a[a.index("--model") + 1] == "gemini-4-carbon-high" and a[a.index("--effort") + 1] == "max"
+    assert a[a.index("--model") + 1] == "gemini-4-carbon-high" and "--effort" not in a
     assert a[a.index("--print-timeout") + 1] == "3600s" and "--project" in a
 
 
@@ -946,6 +946,8 @@ def parse_print_result(stdout: str) -> dict | None:
 
 
 def response_text(parsed: dict) -> str:
+    if isinstance(parsed.get("structured_output"), dict):  # spike S4: preferred, already parsed
+        return json.dumps(parsed["structured_output"])
     r = parsed.get("response")
     return r if isinstance(r, str) else json.dumps(r)
 
@@ -968,8 +970,10 @@ class AgyRunner:
         self._probe = quota_probe
 
     def build_command(self, req: AgentRequest) -> list[str]:
-        args = ["agy", "-p", req.prompt, "--model", self.cfg.model, "--effort", self.cfg.effort,
-                "--output-format", "json", "--json-schema", str(self._schema),
+        args = ["agy", "-p", req.prompt, "--model", self.cfg.model]
+        if self.cfg.effort:  # spike S4: never combine --effort with a tier-suffixed model id
+            args += ["--effort", self.cfg.effort]
+        args += ["--output-format", "json", "--json-schema", str(self._schema),
                 "--print-timeout", f"{int(req.timeout_s)}s", "--dangerously-skip-permissions"]
         if self.cfg.isolated_project:
             args += ["--project", "tlmc-review"]
