@@ -1,0 +1,151 @@
+"""Archive service: copies agent context into var/archive and indexes it (spec §9)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+from sqlalchemy import Engine, delete, select
+
+from tlmc.archiver.sources import (copy_agy_conversation, copy_file, copy_zcode_extras, export_zcode_session,
+                                   snapshot_workspace)
+from tlmc.archiver.steps import Step, agy_steps, zcode_steps
+from tlmc.db.models import AgentRun, AgentStep, Artifact, Round, Task
+from tlmc.db.repo import add_event
+from tlmc.db.session import session_scope, utcnow
+from tlmc.redis_state import RedisState
+
+log = logging.getLogger(__name__)
+MAX_ATTEMPTS = 3
+
+
+@dataclass
+class ArchiveRoots:
+    archive: Path
+    zcode_cli: Path
+    agy_home: Path
+
+
+def classify(rel: Path) -> str:
+    top, name = rel.parts[0], rel.parts[-1]
+    if top in ("messages.jsonl", "parts.jsonl"):
+        return "transcript"
+    if top == "brain":
+        return "transcript" if name == "transcript_full.jsonl" else "agent_state"
+    if top == "rollout":
+        return "rollout"
+    if top == "memory":
+        return "memory"
+    if top == "cli-logs":
+        return "agent_log"
+    return "agent_state"
+
+
+def _collect(out: Path) -> list[tuple[Path, str]]:
+    if not out.is_dir():
+        return []
+    return [(p, classify(p.relative_to(out))) for p in sorted(out.rglob("*")) if p.is_file()]
+
+
+def _sha256(path: Path) -> tuple[str, int]:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest(), path.stat().st_size
+
+
+def round_dir(roots: ArchiveRoots, run: AgentRun, problem_id: str | None) -> Path:
+    if run.task_id is None or problem_id is None:
+        return roots.archive / "triage" / f"run-{run.id}"
+    return roots.archive / problem_id / str(run.task_id) / f"round-{run.round_n or 0}"
+
+
+def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
+    with session_scope(engine) as s:
+        run = s.get(AgentRun, run_id)
+        if run is None:
+            return 0
+        task = s.get(Task, run.task_id) if run.task_id else None
+        rnd = (s.scalar(select(Round).where(Round.task_id == run.task_id, Round.n == run.round_n))
+               if task is not None else None)
+        round_info = ({"n": rnd.n, "status": rnd.status, "check_result": rnd.check_result,
+                       "review_verdict": rnd.review_verdict, "review_report_path": rnd.review_report_path,
+                       "gemini_conversation_id": rnd.gemini_conversation_id} if rnd is not None else None)
+    base = round_dir(roots, run, task.problem_id if task else None)
+    tag = f"run-{run.id}"
+    cwd = Path(run.cwd) if run.cwd else None
+    files: list[tuple[Path, str]] = []
+    steps: list[Step] = []
+    if run.agent == "zcode" and run.session_id:
+        out = base / "zcode" / tag
+        task_db = cwd / ".tlmc" / "zcode-db.sqlite" if cwd else None
+        db = task_db if task_db is not None and task_db.exists() else roots.zcode_cli / "db" / "db.sqlite"
+        if db.exists():
+            steps = zcode_steps(export_zcode_session(db, run.session_id, run.started_at, out))
+        copy_zcode_extras(roots.zcode_cli, run.session_id, cwd, out, run.started_at)
+        files += _collect(out)
+    elif run.agent == "agy" and run.session_id:
+        out = base / "agy" / tag
+        transcript = copy_agy_conversation(roots.agy_home, run.session_id, out)
+        if transcript is not None:
+            steps = agy_steps(transcript)
+        logs = cwd.parent / f"logs-{run.round_n}" if cwd else None
+        if logs is not None and logs.is_dir():
+            for f in sorted(logs.iterdir()):
+                copy_file(f, out / "cli-logs" / f.name)
+        files += _collect(out)
+    if task is not None and run.role == "prover" and task.workspace_path and Path(task.workspace_path).is_dir():
+        snap = base / "workspace" / f"{tag}.tar.zst"
+        snapshot_workspace(Path(task.workspace_path), snap)
+        files.append((snap, "workspace_snapshot"))
+    if round_info is not None:
+        chk = base / "checks" / tag / "round.json"
+        chk.parent.mkdir(parents=True, exist_ok=True)
+        chk.write_text(json.dumps(round_info, indent=2, default=str), encoding="utf-8")
+        files.append((chk, "review"))
+    with session_scope(engine) as s:
+        s.execute(delete(Artifact).where(Artifact.agent_run_id == run_id))
+        s.execute(delete(AgentStep).where(AgentStep.agent_run_id == run_id))
+        for path, kind in files:
+            digest, size = _sha256(path)
+            s.add(Artifact(task_id=run.task_id, agent_run_id=run_id, kind=kind, path=str(path),
+                           sha256=digest, bytes=size))
+        s.add_all(AgentStep(agent_run_id=run_id, step_idx=i, kind=st.kind, content=st.content, ts=st.ts)
+                  for i, st in enumerate(steps))
+        r = s.get(AgentRun, run_id)
+        r.archived, r.archive_path = True, str(base)
+    return len(files)
+
+
+def backfill(engine: Engine, rs: RedisState, older_than: timedelta = timedelta(minutes=10)) -> int:
+    """Enqueue finished runs that were never archived (e.g. archiver was down)."""
+    cutoff = utcnow() - older_than
+    with session_scope(engine) as s:
+        ids = list(s.scalars(select(AgentRun.id).where(
+            AgentRun.archived.is_(False), AgentRun.ended_at.is_not(None), AgentRun.ended_at < cutoff)))
+    for run_id in ids:
+        rs.archive_enqueue({"agent_run_id": run_id})
+    return len(ids)
+
+
+def archiver_tick(engine: Engine, rs: RedisState, roots: ArchiveRoots, timeout: int = 5) -> bool:
+    job = rs.archive_pop(timeout)
+    if job is None:
+        return False
+    run_id = int(job["agent_run_id"])
+    try:
+        n = archive_run(engine, run_id, roots)
+        log.info("archived agent run %s (%d files)", run_id, n)
+    except Exception as exc:  # noqa: BLE001 - one bad run must not stop the archiver
+        attempts = int(job.get("attempts", 0)) + 1
+        log.exception("archiving agent run %s failed (attempt %d)", run_id, attempts)
+        with session_scope(engine) as s:
+            add_event(s, "archive_failed", {"agent_run_id": run_id, "attempt": attempts, "error": str(exc)[:500]})
+        if attempts < MAX_ATTEMPTS:
+            rs.archive_enqueue({"agent_run_id": run_id, "attempts": attempts})
+    return True
