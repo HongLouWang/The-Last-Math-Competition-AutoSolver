@@ -100,7 +100,7 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
     tid = new_task(engine, "00000000001")
     lean_tpl = tmp_path / "lean-tpl"
     (lean_tpl / ".lake" / "packages").mkdir(parents=True)
-    for f in ("lean-toolchain", "lakefile.toml"):
+    for f in ("lean-toolchain", "lakefile.toml", "lake-manifest.json"):
         (lean_tpl / f).write_text("x", encoding="utf-8")
 
     # Round 1: prover (codex-1) succeeds -> reviewer rejects (must skip codex-* and pick agy-1!)
@@ -183,7 +183,7 @@ def test_reviewer_rate_limit_immediate_failover(engine, tmp_path: Path):
     tid = new_task(engine, "00000000009")
     lean_tpl = tmp_path / "lean-tpl"
     (lean_tpl / ".lake" / "packages").mkdir(parents=True)
-    for f in ("lean-toolchain", "lakefile.toml"):
+    for f in ("lean-toolchain", "lakefile.toml", "lake-manifest.json"):
         (lean_tpl / f).write_text("x", encoding="utf-8")
 
     attempts: list[str] = []

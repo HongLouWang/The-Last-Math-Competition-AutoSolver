@@ -89,14 +89,14 @@ class AccountManagerService:
                     and rec.token_expires_at <= now + timedelta(seconds=cfg.refresh_lead_seconds)
                 )
                 if expiring or stale_refresh:
+                    refreshed_now = False
                     with self.pool.leases.cred_lock(rec.id):
                         outcome = adapter.refresh_if_needed(
                             rec, home, creds, now=now, lead_s=cfg.refresh_lead_seconds, force=expiring
                         )
                         if outcome.refreshed:
                             rec = self.pool._persist_rotated_creds(rec.id, rec.provider, outcome.credentials)
-                            if home is not None and self.pool.sandboxes is not None:
-                                self.pool.sandboxes.prepare(rec, adapter)
+                            refreshed_now = True
                             rep.refreshed += 1
                         with session_scope(self.pool.engine) as s:
                             row = s.get(Account, rec.id)
@@ -112,6 +112,8 @@ class AccountManagerService:
                                         })
                                 if outcome.subject and not row.subject:
                                     row.subject = outcome.subject
+                    if refreshed_now and home is not None and self.pool.sandboxes is not None:
+                        self.pool.sandboxes.prepare(rec, adapter)
             except AuthRevokedError as exc:
                 self.pool._mark_needs_reauth(rec.id, str(exc))
                 rep.needs_reauth += 1
