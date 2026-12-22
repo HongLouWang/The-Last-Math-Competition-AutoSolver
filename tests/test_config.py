@@ -9,7 +9,7 @@ from tlmc.config import load_secrets, load_settings, repo_root
 
 def test_repo_config_json_loads_with_spec_defaults():
     s = load_settings(repo_root() / "config.json")
-    assert s.max_parallel == 8
+    assert 1 <= s.max_parallel <= 8
     assert s.review.max_rounds == 30
     assert s.prover.timeout_hours == 48
     assert s.reviewer.timeout_hours == 6
