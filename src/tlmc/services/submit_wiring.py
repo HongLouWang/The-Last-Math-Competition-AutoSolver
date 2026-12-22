@@ -1,7 +1,15 @@
-"""Returns the submitter for the worker. Plan 3 replaces the body with the real Submitter."""
+"""Builds the PR submitter used by workers."""
 
+from __future__ import annotations
+
+from tlmc.config import load_settings
 from tlmc.context import AppContext
+from tlmc.submitter import PrSubmitter
+from tlmc.sync.run import run_sync
 
 
-def maybe_submitter(ctx: AppContext):
-    return None
+def maybe_submitter(ctx: AppContext) -> PrSubmitter | None:
+    if ctx.mirror is None or ctx.gh is None:
+        return None
+    return PrSubmitter(ctx.engine, load_settings, ctx.redis_state, ctx.mirror, ctx.gh,
+                       sync_fn=lambda: run_sync(ctx.engine, load_settings(), ctx.mirror, ctx.gh))

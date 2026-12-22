@@ -1,0 +1,160 @@
+"""Opens a PR for a task that passed review (spec §6.7)."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import time
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import Engine, select
+
+from tlmc.config import Settings
+from tlmc.db.models import Problem, Round, Submission, Task
+from tlmc.db.repo import add_event, transition
+from tlmc.db.session import session_scope, utcnow
+from tlmc.gh import GhError
+from tlmc.git_mirror import GitError, mirror_lock
+from tlmc.paths import templates_dir
+from tlmc.redis_state import RedisState
+from tlmc.states import LocalStatus, TaskState as S, UpstreamStatus
+from tlmc.workspace import read_result
+
+log = logging.getLogger(__name__)
+COPY_IGNORE = shutil.ignore_patterns(".lake", "result.json", "*.aux", "*.log", "*.fls", "*.fdb_latexmk",
+                                     "*.out", "*.toc", "*.synctex.gz", "__pycache__")
+RETRY_LATER = timedelta(minutes=15)
+RATE_RETRY_LATER = timedelta(minutes=10)
+ATTEMPTS = 3
+
+
+def render_pr_body(**values: str) -> str:
+    text = (templates_dir() / "pr_body.md").read_text(encoding="utf-8")
+    for key, value in values.items():
+        text = text.replace("{" + key + "}", value)
+    return text
+
+
+def axioms_from_check(check_result: dict | None) -> str:
+    for item in (check_result or {}).get("items", []):
+        if item.get("name") == "axioms":
+            return item.get("detail", "")
+    return "not recorded"
+
+
+def copy_submission(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, ignore=COPY_IGNORE)
+
+
+class PrSubmitter:
+    def __init__(self, engine: Engine, settings_fn: Callable[[], Settings], redis_state: RedisState, mirror, gh,
+                 sync_fn: Callable[[], object] | None, clock: Callable[[], datetime] = utcnow,
+                 sleep: Callable[[float], None] = time.sleep, retry_delay_s: float = 30.0):
+        self.engine = engine
+        self._settings_fn = settings_fn
+        self.redis_state = redis_state
+        self.mirror = mirror
+        self.gh = gh
+        self._sync_fn = sync_fn
+        self._clock = clock
+        self._sleep = sleep
+        self._delay = retry_delay_s
+
+    def _retry(self, what: str, fn: Callable[[], object]):
+        for attempt in range(ATTEMPTS):
+            try:
+                return fn()
+            except (GitError, GhError) as exc:
+                log.warning("%s failed (attempt %d/%d): %s", what, attempt + 1, ATTEMPTS, exc)
+                if attempt == ATTEMPTS - 1:
+                    raise
+                self._sleep(self._delay * (2 ** attempt))
+        raise AssertionError("unreachable")
+
+    def _defer(self, task_id: uuid.UUID, event: str, payload: dict, delay: timedelta) -> S:
+        with session_scope(self.engine) as s:
+            t = s.get(Task, task_id)
+            t.resume_after = self._clock() + delay
+            add_event(s, event, payload, task_id=task_id, problem_id=t.problem_id)
+        return S.READY_TO_SUBMIT
+
+    def _abort_if_unavailable(self, task_id: uuid.UUID, problem_id: str) -> S | None:
+        with session_scope(self.engine) as s:
+            p = s.get(Problem, problem_id)
+            if p.upstream_status != UpstreamStatus.open:
+                transition(s, task_id, S.ABORTED, pause_reason="solved upstream before submission")
+                p.local_status = LocalStatus.solved_upstream
+                return S.ABORTED
+            if p.foreign_open_prs:
+                transition(s, task_id, S.ABORTED,
+                           pause_reason=f"foreign open PR before submission: {p.foreign_open_prs[0].get('url')}")
+                p.local_status = LocalStatus.available
+                return S.ABORTED
+        return None
+
+    def _own_open_pr(self, settings: Settings, branch: str) -> dict | None:
+        prs = self._retry("list PRs", lambda: self.gh.list_open_prs(settings.upstream_repo))
+        for pr in prs:
+            login = ((pr.get("author") or {}).get("login") or "").lower()
+            if pr.get("headRefName") == branch and login == settings.github_id.lower():
+                return pr
+        return None
+
+    def submit(self, task_id: uuid.UUID) -> S:
+        settings = self._settings_fn()
+        with session_scope(self.engine) as s:
+            task = s.get(Task, task_id)
+            if task.state != S.READY_TO_SUBMIT:
+                return S(task.state)
+            problem_id, outcome, ws, rounds = task.problem_id, task.outcome, Path(task.workspace_path), task.round
+            last = s.scalar(select(Round).where(Round.task_id == task_id).order_by(Round.n.desc()).limit(1))
+            check = last.check_result if last is not None else None
+        if settings.submit.recheck_upstream and self._sync_fn is not None:
+            try:
+                self._sync_fn()
+            except Exception as exc:  # noqa: BLE001 - any sync failure defers the submission
+                return self._defer(task_id, "submit_recheck_failed", {"error": str(exc)[:500]}, RETRY_LATER)
+        aborted = self._abort_if_unavailable(task_id, problem_id)
+        if aborted is not None:
+            return aborted
+        if not self.redis_state.pr_rate_allow(settings.submit.max_prs_per_hour, self._clock().timestamp()):
+            return self._defer(task_id, "pr_rate_limited", {"max_per_hour": settings.submit.max_prs_per_hour},
+                               RATE_RETRY_LATER)
+        gid = settings.github_id
+        branch = f"submission-{problem_id}"
+        rel = f"solutions/{problem_id}/{gid}_submission_{self._clock():%Y%m%d%H%M%S}"
+        kind = "proof" if outcome == "proved" else "disproof"
+        main_theorem = read_result(ws).main_theorem or ""
+        try:
+            with mirror_lock(self.mirror.path):
+                self._retry("fetch upstream", lambda: (self.mirror.ensure(), self.mirror.fetch_upstream()))
+                self.mirror.start_branch(branch)
+                copy_submission(ws / "submission", self.mirror.path / rel)
+                sha = self.mirror.commit_all(f"Add submission for conjecture {problem_id} ({kind})",
+                                             f"{gid} <{gid}@users.noreply.github.com>")
+                self._retry("push", lambda: self.mirror.push(branch))
+            existing = self._own_open_pr(settings, branch)
+            if existing is not None:
+                number, url = int(existing["number"]), existing.get("url") or ""
+            else:
+                body = render_pr_body(
+                    kind_title=kind.capitalize(), problem_id=problem_id, verdict=outcome or "", main_theorem=main_theorem,
+                    submission_dir=rel, axioms=axioms_from_check(check), prover_model=settings.prover.model,
+                    reviewer_model=settings.reviewer.model, rounds=str(rounds))
+                number, url = self._retry("create PR", lambda: self.gh.pr_create(
+                    settings.upstream_repo, f"{gid}:{branch}", "main", f"{kind.capitalize()} of conjecture {problem_id}",
+                    body))
+        except (GitError, GhError) as exc:
+            return self._defer(task_id, "submit_failed", {"error": str(exc)[:500]}, RETRY_LATER)
+        with session_scope(self.engine) as s:
+            s.add(Submission(task_id=task_id, problem_id=problem_id, branch=branch, submission_dir=rel,
+                             commit_sha=sha, pr_number=number, pr_url=url, pr_state="open"))
+            transition(s, task_id, S.SUBMITTED, resume_after=None)
+            s.get(Problem, problem_id).local_status = LocalStatus.submitted
+        log.info("submitted task %s as PR #%s", task_id, number)
+        return S.SUBMITTED
