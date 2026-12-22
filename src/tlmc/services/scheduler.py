@@ -21,7 +21,7 @@ from tlmc.redis_state import RedisState
 from tlmc.services.common import concurrency_limit, count_active, resumable_tasks
 from tlmc.services.loop import run_loop
 from tlmc.states import Pause
-from tlmc.triage import has_unscored
+from tlmc.triage import has_scored, has_unscored
 
 log = logging.getLogger(__name__)
 LOOP_S = 60
@@ -85,10 +85,13 @@ class Scheduler:
         with session_scope(d.engine) as s:
             active = count_active(s)
             reserved = len(resumable_tasks(s, settings, pause, now))
+            scored_ready = not settings.triage.enabled or has_scored(s)
         capacity = (concurrency_limit(settings, d.redis_state, now.timestamp())
                     - active - reserved - int(triage_running))
         if capacity <= 0:
             return self._skip(rep, "no capacity")
+        if triage_running and not scored_ready:
+            return self._skip(rep, "waiting for triage")
         if not self._sync(rep):
             rep.skipped = "sync failed"
             return rep

@@ -37,13 +37,16 @@ class TriageItem(BaseModel):
     score: float = Field(ge=0, le=1)
 
 
-def _unscored() -> Select:
+def _eligible() -> Select:
     return select(Problem.id).where(
         Problem.upstream_status == UpstreamStatus.open,
         Problem.local_status == LocalStatus.available,
         func.jsonb_array_length(Problem.foreign_open_prs) == 0,
-        Problem.triage_score.is_(None),
     )
+
+
+def _unscored() -> Select:
+    return _eligible().where(Problem.triage_score.is_(None))
 
 
 def unscored_ids(s: Session, limit: int) -> list[str]:
@@ -52,6 +55,10 @@ def unscored_ids(s: Session, limit: int) -> list[str]:
 
 def has_unscored(s: Session) -> bool:
     return s.scalar(_unscored().limit(1)) is not None
+
+
+def has_scored(s: Session) -> bool:
+    return s.scalar(_eligible().where(Problem.triage_score.is_not(None)).limit(1)) is not None
 
 
 def parse_triage(path: Path, ids: list[str]) -> dict[str, TriageItem]:

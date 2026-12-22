@@ -99,7 +99,7 @@ def select_candidates(s: Session, limit: int, order: Literal["triage", "id"]) ->
         func.jsonb_array_length(Problem.foreign_open_prs) == 0,
     )
     if order == "triage":
-        q = q.order_by(Problem.triage_score.desc().nulls_last(), Problem.id)
+        q = q.where(Problem.triage_score.is_not(None)).order_by(Problem.triage_score.desc(), Problem.id)
     else:
         q = q.order_by(Problem.id)
     return list(s.scalars(q.limit(limit).with_for_update(skip_locked=True)))

@@ -40,14 +40,21 @@ def test_candidates_exclude_unavailable_and_foreign_prs(engine):
     with session_scope(engine) as s:
         upsert_problems(
             s,
-            [snap("00000000003"), snap("00000000004", prs=[{"number": 9}]), snap("00000000005"), snap("00000000006")],
+            [
+                snap("00000000002"),
+                snap("00000000003"),
+                snap("00000000004", prs=[{"number": 9}]),
+                snap("00000000005"),
+                snap("00000000006"),
+            ],
             utcnow(),
         )
+        s.get(Problem, "00000000002").triage_score = 0.4
         s.get(Problem, "00000000005").triage_score = 0.9
         set_unprovable(s, "00000000006", "ill_defined", "/x/UNPROVABLE.md")
     with session_scope(engine) as s:
-        assert select_candidates(s, 10, "id") == ["00000000003", "00000000005"]
-        assert select_candidates(s, 10, "triage") == ["00000000005", "00000000003"]
+        assert select_candidates(s, 10, "id") == ["00000000002", "00000000003", "00000000005"]
+        assert select_candidates(s, 10, "triage") == ["00000000005", "00000000002"]
 
 
 def test_task_transitions_write_events(engine):

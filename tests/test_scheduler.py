@@ -3,7 +3,7 @@ import pytest
 
 from tests.helpers import FakeSpawner, Gate, force_state, new_task, seed_problems
 from tlmc.config import load_settings, repo_root
-from tlmc.db.models import Event, Task
+from tlmc.db.models import Event, Problem, Task
 from tlmc.db.session import session_scope
 from tlmc.redis_state import RedisState
 from tlmc.services.scheduler import Scheduler, SchedulerDeps
@@ -66,3 +66,22 @@ def test_resumable_tasks_reserve_capacity_and_triage_takes_a_slot(engine):
     rs.acquire_lock("triage", "other", 60)
     assert sch.tick().skipped == "no capacity"
     assert sp.triage == 1
+
+
+def test_triage_enabled_waits_for_triage_before_dispatching(engine):
+    seed_problems(engine, ["00000000001", "00000000002", "00000000003"])
+    sch, rs, sp = make(engine, cfg(max_parallel=4, triage=True))
+    rep1 = sch.tick()
+    assert rep1.triage_spawned and rep1.dispatched == [] and sp.triage == 1 and sp.workers == []
+    rs.acquire_lock("triage", "other", 60)
+    rep2 = sch.tick()
+    assert rep2.skipped == "waiting for triage" and rep2.dispatched == [] and sp.triage == 1 and sp.workers == []
+    rs.release_lock("triage", "other")
+    with session_scope(engine) as s:
+        s.get(Problem, "00000000002").triage_score = 0.9
+        s.get(Problem, "00000000003").triage_score = 0.4
+    rep3 = sch.tick()
+    assert rep3.triage_spawned and len(rep3.dispatched) == 2 and sp.triage == 2
+    with session_scope(engine) as s:
+        tasks = s.query(Task).all()
+        assert sorted(t.problem_id for t in tasks) == ["00000000002", "00000000003"]
