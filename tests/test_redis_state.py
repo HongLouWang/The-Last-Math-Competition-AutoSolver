@@ -65,3 +65,9 @@ def test_cache(rs):
     rs.cache_set("quota:glm", {"x": 1}, ttl=60)
     assert rs.cache_get("quota:glm") == {"x": 1}
     assert rs.cache_get("quota:gemini") is None
+
+
+def test_lock_held(rs):
+    assert not rs.lock_held("triage")
+    rs.acquire_lock("triage", "a", 60)
+    assert rs.lock_held("triage")

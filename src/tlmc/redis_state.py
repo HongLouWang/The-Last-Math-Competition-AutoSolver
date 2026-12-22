@@ -65,6 +65,9 @@ class RedisState:
         if current is not None and current.decode() == owner:
             self.r.delete(key)
 
+    def lock_held(self, name: str) -> bool:
+        return bool(self.r.exists(f"{P}lock:{name}"))
+
     # --- build semaphore -------------------------------------------------------
     @contextmanager
     def lake_slot(self, limit: int, wait_s: float = 3600, stale_s: int = 14400) -> Iterator[None]:
