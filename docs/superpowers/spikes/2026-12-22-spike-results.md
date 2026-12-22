@@ -97,3 +97,9 @@ Per-check budget: assume ~70 s fixed overhead per `lake build` (relevant for
 | `reviewer.isolated_project` | `true` |
 | `lean.toolchain` | `leanprover/lean4:v4.37.1` |
 | `lean.mathlib_tag` | `v4.37.1` |
+
+## Triage reasoning level
+
+Tried `.zcode/config.json` with `"model": {"default": "account:zai-individual-coding-plan/GLM-5.4$low"}` in a scratch
+workspace. The stored user message still had `modelSelection.options.reasoningLevel = "max"`, so the key is ignored.
+Decision: no `templates/zcode.triage.json`; `triage.reasoning_level` is `"max"` so the runner guard matches reality.
