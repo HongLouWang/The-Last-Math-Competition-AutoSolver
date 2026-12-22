@@ -29,6 +29,10 @@ class CmdResult:
     ended_at: datetime
 
 
+def _reset_sigint() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 def _signal_group(proc: subprocess.Popen, sig: int) -> None:
     try:
         os.killpg(proc.pid, sig)
@@ -70,6 +74,7 @@ def run_cmd(
             args, cwd=cwd, env=env, stdout=out_f, stderr=err_f,
             stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
             start_new_session=True,
+            preexec_fn=_reset_sigint,  # a parent started with nohup/& ignores SIGINT, which children inherit
         )
         if input_text is not None:
             proc.stdin.write(input_text.encode())
