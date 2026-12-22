@@ -154,7 +154,9 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
     rep = sched.tick()
     assert len(rep.dispatched) == 1
 
-    # Meanwhile Resumer keeps task 1 deferred because its pinned account codex-1 is still in cooldown
+    # Meanwhile Resumer keeps task 1 deferred even when resume_after arrives, because its pinned account codex-1 is still in cooldown
+    with session_scope(engine) as s:
+        s.get(Task, tid).resume_after = utcnow() - timedelta(seconds=1)
     resumer = Resumer(ResumerDeps(
         engine=engine, settings_fn=lambda: settings, redis_state=rs,
         quota=None, account_pool=pool, spawner=spawner,
