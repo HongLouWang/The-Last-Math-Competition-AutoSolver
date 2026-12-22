@@ -223,3 +223,9 @@ __marimo__/
 .streamlit/secrets.toml
 
 /net-commander
+
+# AutoResolver secrets (DB/Redis URLs, GitHub token, z.ai OAuth token). Never commit.
+/SK/
+
+# AutoResolver runtime state: upstream mirror, task workspaces, review sandboxes, context archives.
+/var/
