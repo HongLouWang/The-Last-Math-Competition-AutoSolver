@@ -1,18 +1,18 @@
 {
-  "max_parallel": 8,
+  "max_parallel": 2,
   "adaptive_concurrency": true,
   "pause": "none",
-  "dry_run": false,
+  "dry_run": true,
   "github_id": "HongLouWang",
   "fork_repo": "HongLouWang/The-Last-Math-Competition",
   "upstream_repo": "RSI-Labs/The-Last-Math-Competition",
-  "triage": { "enabled": true, "batch_size": 50, "reasoning_level": "max" },
+  "triage": { "enabled": true, "batch_size": 10, "reasoning_level": "max" },
   "prover": { "cli": "zcode", "model": "GLM-5.4", "reasoning_level": "max", "timeout_hours": 48, "session_db_per_task": false },
   "reviewer": { "cli": "agy", "model": "gemini-4-carbon-high", "effort": null, "timeout_hours": 6, "isolated_project": true },
   "review": { "mode": "layered_with_prior", "max_rounds": 30 },
   "quota": { "weekly_min": 0.05, "five_hour_min": 0.10, "glm_token_source": "sk_json", "glm_auth_header": "raw", "glm_base_url": "https://api.z.ai", "cache_seconds": 60 },
   "lean": { "toolchain": "leanprover/lean4:v4.37.1", "mathlib_tag": "v4.37.1", "build_semaphore": 3 },
-  "submit": { "mode": "auto", "recheck_upstream": true, "max_prs_per_hour": 6 },
+  "submit": { "mode": "manual", "recheck_upstream": true, "max_prs_per_hour": 6 },
   "pr_tracker": { "poll_minutes": 10 },
   "resumer": { "interval_seconds": 60, "max_crash_retries": 3, "unknown_reset_probe_minutes": 15 }
 }

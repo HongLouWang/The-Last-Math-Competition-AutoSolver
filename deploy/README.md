@@ -20,3 +20,5 @@ Container compose dir on the host: `/opt/the-last-math-competition-autoresolver/
    `mkdir -p /The-Last-Math-Competition-AutoResolver/var/logs && supervisord -c /The-Last-Math-Competition-AutoResolver/deploy/supervisord.conf`
 4. Control: `supervisorctl -c /The-Last-Math-Competition-AutoResolver/deploy/supervisord.conf status|restart tlmc:*`.
    Restarting services does not stop running workers.
+5. Services start at container boot only when `var/autostart` exists (`touch var/autostart`);
+   remove it to keep the container from spending quota after a restart.
