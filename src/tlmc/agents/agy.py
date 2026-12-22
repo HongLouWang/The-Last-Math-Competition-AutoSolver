@@ -1,0 +1,99 @@
+"""Antigravity CLI runner (headless `agy -p`, JSON output)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.config import ReviewerCfg
+from tlmc.proc import Runner, run_cmd
+from tlmc.quota.base import QuotaProbeError
+
+AGY_HOME = Path(os.environ.get("TLMC_AGY_HOME", str(Path.home() / ".gemini")))
+QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota|limit (?:reached|exceeded|exhausted)|rate.?limit", re.I)
+
+
+def parse_print_result(stdout: str) -> dict | None:
+    text = stdout.strip()
+    candidates = [text] + [ln for ln in reversed(text.splitlines()) if ln.lstrip().startswith("{")]
+    for c in candidates:
+        try:
+            obj = json.loads(c)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and "status" in obj:
+            return obj
+    return None
+
+
+def response_text(parsed: dict) -> str:
+    if isinstance(parsed.get("structured_output"), dict):  # spike S4: preferred, already parsed
+        return json.dumps(parsed["structured_output"])
+    r = parsed.get("response")
+    return r if isinstance(r, str) else json.dumps(r)
+
+
+def transcript_path(conversation_id: str) -> Path | None:
+    for base in ("antigravity", "antigravity-cli"):
+        p = AGY_HOME / base / "brain" / conversation_id / ".system_generated" / "logs" / "transcript_full.jsonl"
+        if p.exists():
+            return p
+    return None
+
+
+class AgyRunner:
+    name = "agy"
+
+    def __init__(self, cfg: ReviewerCfg, schema_path: Path, runner: Runner = run_cmd, quota_probe=None):
+        self.cfg = cfg
+        self._schema = schema_path
+        self._run = runner
+        self._probe = quota_probe
+
+    def build_command(self, req: AgentRequest) -> list[str]:
+        args = ["agy", "-p", req.prompt, "--model", self.cfg.model]
+        if self.cfg.effort:  # spike S4: never combine --effort with a tier-suffixed model id
+            args += ["--effort", self.cfg.effort]
+        args += ["--output-format", "json", "--json-schema", str(self._schema),
+                "--print-timeout", f"{int(req.timeout_s)}s", "--dangerously-skip-permissions"]
+        if self.cfg.isolated_project:
+            args += ["--project", "tlmc-review"]
+        return args
+
+    def _reset_from_probe(self) -> datetime | None:
+        if self._probe is None:
+            return None
+        try:
+            readings = self._probe.probe()
+        except QuotaProbeError:
+            return None
+        exhausted = [r.reset_at for r in readings if r.remaining <= 0.01 and r.reset_at]
+        return max(exhausted) if exhausted else None
+
+    def run(self, req: AgentRequest) -> AgentResult:
+        args = self.build_command(req)
+        log_dir = req.log_dir or (req.cwd / ".tlmc-logs")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        res = self._run(args, cwd=req.cwd, timeout_s=req.timeout_s + 300, cancel=req.cancel,
+                        stdout_path=log_dir / "agy.out", stderr_path=log_dir / "agy.err")
+        parsed = parse_print_result(res.stdout)
+        session = parsed.get("conversation_id") if parsed else None
+        usage = (parsed or {}).get("usage") or {}
+        kind = code = reset = None
+        if res.interrupted:
+            kind = FailureKind.interrupted
+        elif res.timed_out:
+            kind = FailureKind.timeout
+        elif not (parsed and parsed.get("status") == "SUCCESS" and res.returncode == 0):
+            blob = f"{res.stdout}\n{res.stderr}"
+            if QUOTA_RE.search(blob):
+                kind, code, reset = FailureKind.quota, "gemini_quota", self._reset_from_probe()
+            else:
+                kind, code = FailureKind.crash, f"exit_{res.returncode}"
+        return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
+                           response_text(parsed) if parsed else "", res.started_at, res.ended_at,
+                           usage.get("input_tokens"), usage.get("output_tokens"))
