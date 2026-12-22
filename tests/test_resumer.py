@@ -17,7 +17,9 @@ P1, P2 = "00000000001", "00000000002"
 
 
 def cfg(**kw):
-    return load_settings(repo_root() / "config.json").model_copy(update=kw)
+    s = load_settings(repo_root() / "config.json")
+    # Pin auto submission so the test does not depend on the mode currently set in config.json.
+    return s.model_copy(update={"submit": s.submit.model_copy(update={"mode": "auto"}), **kw})
 
 
 def make(engine, settings_obj=None, gate=None):
