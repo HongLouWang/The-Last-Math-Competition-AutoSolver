@@ -20,9 +20,19 @@ Decision: no workspace pin needed; the default is GLM-5.4 at `max`.
 
 ## S2 — GLM quota API authentication
 
-BLOCKED: `SK/sk.json` is not on disk (it is open unsaved in the editor, and absent in the
-container too). Without a key the endpoint answers `code 1001` (raw header) and `401`
-(Bearer). To be completed once the file is saved.
+- `GET https://api.z.ai/api/monitor/usage/quota/limit` with `SK/sk.json:ZAI_API_KEY` works with
+  **both** `Authorization: <key>` and `Authorization: Bearer <key>` (HTTP 200, `success: true`).
+  No web OAuth token is needed.
+- `data.level = "pro"`; `data.limits[]` has two entries of type **`CREDIT_LIMIT`** (not
+  `TOKENS_LIMIT`): `unit=3, number=5` is the 5-hour window and `unit=6, number=1` is weekly.
+  Fields: `usage` (total credits), `currentValue` (used), `remaining`, `percentage` (USED %,
+  rounded), `nextResetTime` (epoch ms).
+- At probe time: 5h used 36/12000 (remaining 99.7%); weekly used 40474/60000 (remaining 32.5%).
+- Sanitized response saved as `tests/fixtures/glm_quota.json` (no identifiers in it).
+
+Decision: `quota.glm_auth_header = "raw"`; secret key name `ZAI_API_KEY` (Plan 1 maps it to
+`Secrets.zai_oauth_token`; the field name is historical). Parser accepts `TOKENS_LIMIT` and
+`CREDIT_LIMIT` and prefers `remaining/usage` over the rounded `percentage`.
 
 ## S3 — Concurrent ZCode sessions sharing db.sqlite
 
@@ -81,7 +91,7 @@ Per-check budget: assume ~70 s fixed overhead per `lake build` (relevant for
 | `prover.model` | `GLM-5.4` |
 | `prover.reasoning_level` | `max` |
 | `prover.session_db_per_task` | `false` |
-| `quota.glm_auth_header` | PENDING (S2 blocked on SK/sk.json) |
+| `quota.glm_auth_header` | `raw` (bearer also works) |
 | `reviewer.model` | `gemini-4-carbon-high` |
 | `reviewer.effort` | `null` (flag omitted) |
 | `reviewer.isolated_project` | `true` |

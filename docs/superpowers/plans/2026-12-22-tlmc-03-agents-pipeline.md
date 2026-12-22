@@ -268,7 +268,7 @@ def parse_glm_quota(payload: dict) -> list[QuotaReading]:
         raise QuotaProbeError(f"quota API error: {payload.get('msg')}")
     out: list[QuotaReading] = []
     for lim in payload["data"]["limits"]:
-        if lim.get("type") != "TOKENS_LIMIT":
+        if lim.get("type") not in ("TOKENS_LIMIT", "CREDIT_LIMIT"):  # spike S2: this account reports CREDIT_LIMIT
             continue
         if lim.get("unit") == 3:
             window = "5h"
@@ -277,8 +277,12 @@ def parse_glm_quota(payload: dict) -> list[QuotaReading]:
         else:
             continue
         reset = lim.get("nextResetTime")
+        if lim.get("usage") and lim.get("remaining") is not None:  # exact fraction beats the rounded percentage
+            remaining = max(0.0, min(1.0, lim["remaining"] / lim["usage"]))
+        else:
+            remaining = max(0.0, 100 - float(lim.get("percentage", 0))) / 100
         out.append(QuotaReading(
-            "glm", window, max(0.0, 100 - float(lim.get("percentage", 0))) / 100,
+            "glm", window, remaining,
             datetime.fromtimestamp(reset / 1000, UTC) if reset else None,
         ))
     return out
