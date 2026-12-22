@@ -1,0 +1,95 @@
+"""`tlmc` command line interface."""
+
+from __future__ import annotations
+
+import typer
+from sqlalchemy import func, select
+
+from tlmc.context import build_context
+from tlmc.db.models import Problem, Task
+from tlmc.db.repo import reset_problem
+from tlmc.db.session import session_scope
+from tlmc.pause import effective_pause
+from tlmc.states import Pause
+
+app = typer.Typer(no_args_is_help=True, help="TLMC AutoResolver")
+db_app = typer.Typer(help="Database commands")
+problem_app = typer.Typer(help="Problem commands")
+task_app = typer.Typer(help="Task commands")
+app.add_typer(db_app, name="db")
+app.add_typer(problem_app, name="problem")
+app.add_typer(task_app, name="task")
+
+
+@db_app.command("upgrade")
+def db_upgrade() -> None:
+    """Apply Alembic migrations."""
+    from alembic import command
+    from alembic.config import Config
+
+    from tlmc.config import repo_root
+
+    command.upgrade(Config(str(repo_root() / "alembic.ini")), "head")
+    typer.echo("database upgraded")
+
+
+@app.command("sync")
+def sync() -> None:
+    """Sync the upstream problem set into PostgreSQL."""
+    from tlmc.sync.run import run_sync
+
+    c = build_context()
+    res = run_sync(c.engine, c.settings, c.mirror, c.gh)
+    typer.echo(f"upstream {res.upstream_sha[:12]}: new={res.counts.new} newly_solved={res.counts.newly_solved} "
+               f"statement_changed={res.counts.statement_changed} foreign_pr={res.counts.foreign_pr}")
+
+
+@app.command("status")
+def status() -> None:
+    """Show problem/task counts and the effective pause."""
+    c = build_context()
+    settings = c.settings
+    with session_scope(c.engine) as s:
+        local = s.execute(select(Problem.local_status, func.count()).group_by(Problem.local_status)).all()
+        tasks = s.execute(select(Task.state, func.count()).group_by(Task.state)).all()
+        running = s.execute(
+            select(Task.id, Task.problem_id, Task.state, Task.round, Task.pause_reason)
+            .where(Task.finished_at.is_(None)).order_by(Task.created_at)
+        ).all()
+    typer.echo(f"effective pause: {effective_pause(settings.pause, c.redis_state.get_pause())}")
+    typer.echo("problems: " + ", ".join(f"{k}={v}" for k, v in sorted(local)))
+    typer.echo("tasks: " + ", ".join(f"{k}={v}" for k, v in sorted(tasks)))
+    for tid, pid, state, rnd, reason in running:
+        typer.echo(f"  {tid} problem={pid} state={state} round={rnd}" + (f" reason={reason}" if reason else ""))
+
+
+@problem_app.command("show")
+def problem_show(problem_id: str) -> None:
+    c = build_context()
+    with session_scope(c.engine) as s:
+        p = s.get(Problem, problem_id)
+        if p is None:
+            raise typer.Exit(code=1)
+        typer.echo(f"id: {p.id}\nupstream: {p.upstream_status}\nlocal: {p.local_status}\n"
+                   f"unprovable: {p.unprovable_category or '-'}\nreport: {p.unprovable_report_path or '-'}\n"
+                   f"triage_score: {p.triage_score}\nforeign_open_prs: {p.foreign_open_prs}\n\n{p.statement_md}")
+
+
+@problem_app.command("reset")
+def problem_reset(problem_id: str) -> None:
+    """Make an unprovable/closed problem selectable again."""
+    c = build_context()
+    with session_scope(c.engine) as s:
+        reset_problem(s, problem_id)
+    typer.echo(f"problem {problem_id} reset")
+
+
+@app.command("pause")
+def pause(level: Pause) -> None:
+    """Set the Redis pause flag (none | drain | stop)."""
+    build_context().redis_state.set_pause(level)
+    typer.echo(f"redis pause set to {level}")
+
+
+if __name__ == "__main__":
+    app()
