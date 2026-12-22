@@ -19,6 +19,7 @@
 # Runtime: direct dependencies. Keep in sync with [project].dependencies;
 # trailing comments repeat the bounds declared there.
 alembic==1.20.1              # >=1.13
+cryptography==51.0.1         # >=43.0
 httpx==0.29.0                # >=0.27
 psycopg[binary]==3.3.10      # >=3.1
 pydantic==2.14.4             # >=2.7
@@ -38,6 +39,7 @@ annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
 certifi==2026.11.20
+cffi==2.1.1
 h11==0.16.0
 httpcore==1.0.9
 idna==3.22
@@ -50,6 +52,7 @@ mdurl==0.1.2
 packaging==26.4
 pluggy==1.7.0
 psycopg-binary==3.3.10
+pycparser==3.12
 pydantic_core==2.50.5
 Pygments==2.21.0
 rich==15.0.0

@@ -2,5 +2,6 @@
   "pg_url": "postgresql://rsi_the_last_math_competition:CHANGE_ME@your-server.example:5433/RSI-The-Last-Math-Competition",
   "redis_url": "redis://:CHANGE_ME@127.0.0.1:6384/5",
   "github_token": "github_pat_CHANGE_ME",
-  "ZAI_API_KEY": "CHANGE_ME"
+  "ZAI_API_KEY": "CHANGE_ME",
+  "account_master_key": "GENERATE_WITH_tlmc_account_OR_32B_URLSAFE_BASE64"
 }
