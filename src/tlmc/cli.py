@@ -21,6 +21,44 @@ app.add_typer(problem_app, name="problem")
 app.add_typer(task_app, name="task")
 
 
+@app.command("init")
+def init_cmd(
+    github_id: str | None = typer.Option(None, "--github-id", help="Your GitHub username"),
+    fork_repo: str | None = typer.Option(None, "--fork-repo", help="Your fork (owner/repo)"),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing config.json / SK/sk.json"),
+) -> None:
+    """Create safe default config.json, SK/sk.json (0600), and var/ skeleton."""
+    from tlmc.doctor import init_workspace
+
+    res = init_workspace(github_id=github_id, fork_repo=fork_repo, force=force)
+    typer.echo(f"config:  {res.config_path} ({'created' if res.config_created else 'kept existing'})")
+    typer.echo(f"secrets: {res.secrets_path} ({'created (0600)' if res.secrets_created else 'kept existing'})")
+    typer.echo(f"var dir: {res.var_path}")
+    typer.echo("next steps: edit config.json & SK/sk.json, then run `tlmc doctor`, `tlmc db upgrade`, and `tlmc demo`")
+
+
+@app.command("doctor")
+def doctor_cmd(
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+    offline: bool = typer.Option(False, "--offline", help="Skip network checks such as `gh auth status`"),
+    require_toolchain: bool = typer.Option(
+        False, "--require-toolchain", help="Treat missing Lean 4 or LaTeX binaries as failures"
+    ),
+) -> None:
+    """Check Python, config, secrets, PostgreSQL, Redis, Lean, LaTeX, and agent CLIs."""
+    import json
+
+    from tlmc.doctor import format_doctor_report, has_failures, run_doctor
+
+    rows = run_doctor(offline=offline, require_toolchain=require_toolchain)
+    if as_json:
+        typer.echo(json.dumps([r.to_dict() for r in rows], indent=2))
+    else:
+        typer.echo(format_doctor_report(rows))
+    if has_failures(rows):
+        raise typer.Exit(code=1)
+
+
 @db_app.command("upgrade")
 def db_upgrade() -> None:
     """Apply Alembic migrations."""
