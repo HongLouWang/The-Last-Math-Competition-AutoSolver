@@ -1,3 +1,5 @@
+import json
+
 import fakeredis
 import pytest
 from typer.testing import CliRunner
@@ -33,3 +35,9 @@ def test_status_problem_and_pause(ctx):
     assert r.invoke(cli.app, ["pause", "drain"]).exit_code == 0
     assert ctx.redis_state.get_pause() == "drain"
     assert "effective pause: drain" in r.invoke(cli.app, ["status"]).stdout
+    j_status = r.invoke(cli.app, ["status", "--json"])
+    assert j_status.exit_code == 0
+    assert json.loads(j_status.stdout)["effective_pause"] == "drain"
+    j_prob = r.invoke(cli.app, ["problem", "show", "00000000001", "--json"])
+    assert j_prob.exit_code == 0
+    assert json.loads(j_prob.stdout)["id"] == "00000000001"
