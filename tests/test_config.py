@@ -218,3 +218,28 @@ def test_password_without_host_does_not_clobber_sk_json_and_defaults_only_fill_p
     monkeypatch.setenv("TLMC_PG_HOST", "override-host")
     sec2 = load_secrets()
     assert sec2.pg_url.get_secret_value() == "postgresql://tlmc:ignored-without-host@override-host:5432/tlmc"
+
+
+def test_rework_defaults_and_effective_mode():
+    from tlmc.config import ReworkCfg
+
+    cfg = ReworkCfg()
+    assert (cfg.enabled, cfg.detect, cfg.resubmit_strategy) == (True, "closed", "new_pr")
+    assert cfg.max_submissions_per_problem == 10 and cfg.poll_minutes == 10
+    assert cfg.effective_mode("auto") == "auto"
+    assert cfg.effective_mode("manual") == "manual"
+    assert ReworkCfg(mode="manual").effective_mode("auto") == "manual"
+    assert ReworkCfg(mode="auto").effective_mode("manual") == "auto"
+
+
+def test_rework_rejects_bad_values():
+    from tlmc.config import ReworkCfg
+
+    with pytest.raises(ValidationError):
+        ReworkCfg(max_submissions_per_problem=0)
+    with pytest.raises(ValidationError):
+        ReworkCfg(detect="always")
+    with pytest.raises(ValidationError):
+        ReworkCfg(resubmit_strategy="force")
+    with pytest.raises(ValidationError):
+        ReworkCfg(poll_minutes=0)

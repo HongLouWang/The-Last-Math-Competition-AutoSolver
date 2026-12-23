@@ -81,6 +81,7 @@ class Problem(Base):
     unprovable_report_path: Mapped[str | None] = mapped_column(Text)
     triage_score: Mapped[float | None] = mapped_column(Float)
     triage_notes: Mapped[dict | None] = mapped_column(JsonB)
+    rework_max_submissions: Mapped[int | None] = mapped_column(Integer)
     last_synced_at: Mapped[datetime] = mapped_column(TS)
     created_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(TS, server_default=func.now(), onupdate=func.now())
@@ -124,6 +125,8 @@ class Task(Base):
     resume_after: Mapped[datetime | None] = mapped_column(TS)
     submit_approved: Mapped[bool] = mapped_column(Boolean, default=False)
     last_feedback: Mapped[str | None] = mapped_column(Text)
+    rework_of_submission_id: Mapped[int | None] = mapped_column(Integer)
+    rework_context: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(TS, server_default=func.now(), onupdate=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(TS)
@@ -233,7 +236,34 @@ class Submission(Base):
     last_polled_at: Mapped[datetime | None] = mapped_column(TS)
     merged_at: Mapped[datetime | None] = mapped_column(TS)
     closed_at: Mapped[datetime | None] = mapped_column(TS)
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    rework_of_submission_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
+
+
+class Rejection(Base):
+    __tablename__ = "rejections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), unique=True)
+    problem_id: Mapped[str] = mapped_column(ForeignKey("problems.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    raw: Mapped[dict] = mapped_column(JsonB, default=dict)
+    category: Mapped[str | None] = mapped_column(String(32))
+    summary: Mapped[str | None] = mapped_column(Text)
+    action_items: Mapped[list] = mapped_column(JsonB, default=list, server_default=text("'[]'::jsonb"))
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    detected_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
+
+
+class ConfigRevision(Base):
+    __tablename__ = "config_revisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ts: Mapped[datetime] = mapped_column(TS, server_default=func.now())
+    actor: Mapped[str] = mapped_column(String(64))
+    diff: Mapped[dict] = mapped_column(JsonB, default=dict)
+    snapshot: Mapped[dict] = mapped_column(JsonB, default=dict)
 
 
 class Event(Base):

@@ -70,3 +70,24 @@ def test_accounts_table_and_foreign_key_columns_exist(engine):
     assert {"prover_account_id", "prover_provider", "prover_model", "prover_session_id"} <= task_cols
     round_cols = {c["name"] for c in insp.get_columns("rounds", schema=schema)}
     assert {"reviewer_account_id", "reviewer_provider", "reviewer_model", "reviewer_session_id"} <= round_cols
+
+
+def test_rework_schema_roundtrip(engine):
+    from tests.helpers import new_task, seed_problems
+    from tlmc.db.models import ConfigRevision, Rejection, Submission
+
+    seed_problems(engine, ["00000000001"])
+    tid = new_task(engine, "00000000001")
+    with session_scope(engine) as s:
+        s.get(Problem, "00000000001").rework_max_submissions = 3
+        sub = Submission(task_id=tid, problem_id="00000000001", branch="b", submission_dir="d")
+        s.add(sub)
+        s.flush()
+        assert sub.attempt_no == 1
+        s.add(Rejection(submission_id=sub.id, problem_id="00000000001", kind="closed", raw={}))
+        s.add(ConfigRevision(actor="test", diff={"max_parallel": [4, 6]}, snapshot={"max_parallel": 6}))
+    with session_scope(engine) as s:
+        r = s.scalars(select(Rejection)).one()
+        assert r.status == "pending" and r.category is None
+        rev = s.scalars(select(ConfigRevision)).one()
+        assert rev.actor == "test" and rev.diff == {"max_parallel": [4, 6]}
