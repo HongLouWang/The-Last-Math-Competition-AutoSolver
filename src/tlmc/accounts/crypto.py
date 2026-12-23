@@ -52,7 +52,7 @@ def _parse_key_spec(spec: str, default_kid: str = "default") -> tuple[str, bytes
 
 
 def _aad(account_id: uuid.UUID, provider: str) -> bytes:
-    return f"{account_id}:{provider}".encode("utf-8")
+    return f"{account_id}:{provider}".encode()
 
 
 class MasterKeyRing:

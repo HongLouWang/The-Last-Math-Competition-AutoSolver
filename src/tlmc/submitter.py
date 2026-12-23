@@ -20,7 +20,8 @@ from tlmc.gh import GhError
 from tlmc.git_mirror import GitError, mirror_lock
 from tlmc.paths import templates_dir
 from tlmc.redis_state import RedisState
-from tlmc.states import LocalStatus, TaskState as S, UpstreamStatus
+from tlmc.states import LocalStatus, UpstreamStatus
+from tlmc.states import TaskState as S
 from tlmc.workspace import read_result
 
 log = logging.getLogger(__name__)

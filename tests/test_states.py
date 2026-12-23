@@ -1,14 +1,14 @@
 from tlmc.states import (
     COMPLETED_STATES,
     PAUSED_STATES,
-    TaskState as S,
     can_transition,
 )
+from tlmc.states import TaskState as S
 
 
 def test_happy_path_is_allowed():
     path = [S.QUEUED, S.PROVING, S.CHECKING, S.REVIEWING, S.READY_TO_SUBMIT, S.SUBMITTED]
-    assert all(can_transition(a, b) for a, b in zip(path, path[1:]))
+    assert all(can_transition(a, b) for a, b in zip(path, path[1:], strict=False))
 
 
 def test_send_back_and_pause_paths():

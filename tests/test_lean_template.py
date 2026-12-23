@@ -1,9 +1,9 @@
 from pathlib import Path
 
 from tlmc.config import LeanCfg
-from tlmc.lean_template import (PACKAGE_NAME, ensure_template, instantiate_lean_project, render_lakefile)
-from tlmc.proc import CmdResult
 from tlmc.db.session import utcnow
+from tlmc.lean_template import PACKAGE_NAME, ensure_template, instantiate_lean_project, render_lakefile
+from tlmc.proc import CmdResult
 
 
 def test_render_lakefile_pins_mathlib():

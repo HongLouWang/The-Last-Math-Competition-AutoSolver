@@ -168,7 +168,7 @@ def run_doctor(
 
     # 1. Python
     ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    if sys.version_info >= (3, 12):
+    if sys.version_info >= (3, 12):  # noqa: UP036
         rows.append(CheckRow("python", "OK", ver))
     else:
         rows.append(CheckRow("python", "FAIL", ver, "Python >= 3.12 is required"))

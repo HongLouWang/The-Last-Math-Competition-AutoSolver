@@ -43,6 +43,7 @@ def build_resumer(ctx: AppContext, spawner: Spawner) -> Resumer:
 
 def archive_roots() -> ArchiveRoots:
     from pathlib import Path
+
     from tlmc.paths import accounts_dir
 
     return ArchiveRoots(

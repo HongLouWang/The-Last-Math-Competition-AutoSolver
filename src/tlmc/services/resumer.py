@@ -18,7 +18,8 @@ from tlmc.pause import effective_pause
 from tlmc.redis_state import RedisState
 from tlmc.services.common import ACTIVE_STATES, concurrency_limit, count_active, resumable_tasks
 from tlmc.services.procs import pid_alive
-from tlmc.states import Pause, TaskState as S, UnprovableCategory
+from tlmc.states import Pause, UnprovableCategory
+from tlmc.states import TaskState as S
 
 log = logging.getLogger(__name__)
 CRASH_GRACE = timedelta(minutes=3)

@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+
 def repo_root() -> Path:
     """Return the repository root (override with TLMC_ROOT)."""
     env = os.environ.get("TLMC_ROOT")

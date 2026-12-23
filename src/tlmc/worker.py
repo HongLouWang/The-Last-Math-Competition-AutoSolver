@@ -26,8 +26,8 @@ from tlmc.pause import effective_pause
 from tlmc.prompts import prover_feedback_prompt, prover_initial_prompt, prover_resume_prompt, review_prompt
 from tlmc.redis_state import RedisState
 from tlmc.reviewer import parse_verdict
-from tlmc.states import (COMPLETED_STATES, PAUSED_STATES, LocalStatus, Pause, TaskState as S,
-                         UnprovableCategory, UpstreamStatus)
+from tlmc.states import COMPLETED_STATES, PAUSED_STATES, LocalStatus, Pause, UnprovableCategory, UpstreamStatus
+from tlmc.states import TaskState as S
 from tlmc.workspace import ContractError, create_review_sandbox, create_task_workspace, read_result
 
 log = logging.getLogger(__name__)

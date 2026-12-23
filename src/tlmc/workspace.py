@@ -32,7 +32,7 @@ class ProverResult(BaseModel):
     unprovable_category: UnprovableCategory | None = None
 
     @model_validator(mode="after")
-    def _consistent(self) -> "ProverResult":
+    def _consistent(self) -> ProverResult:
         if self.verdict == "unprovable" and self.unprovable_category is None:
             raise ValueError("unprovable_category is required when verdict is unprovable")
         if self.verdict != "unprovable" and not self.main_theorem:

@@ -2,10 +2,10 @@ import json
 import subprocess
 from pathlib import Path
 
+from tlmc.db.session import utcnow
 from tlmc.gh import GhClient
 from tlmc.git_mirror import GitMirror, mirror_lock
 from tlmc.proc import CmdResult
-from tlmc.db.session import utcnow
 
 
 class FakeRunner:

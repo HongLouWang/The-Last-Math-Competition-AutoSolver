@@ -19,7 +19,7 @@ from tlmc.checker import CheckItem, CheckResult, check_layout, run_checks, scan_
 from tlmc.config import Settings, load_secrets, load_settings, repo_root
 from tlmc.db.models import Round, Task
 from tlmc.db.repo import ProblemSnapshot, create_task, upsert_problems
-from tlmc.db.session import create_schema, make_engine, session_scope, utcnow
+from tlmc.db.session import create_schema, make_engine, session_scope
 from tlmc.paths import var_dir
 from tlmc.quota.base import QuotaStatus
 from tlmc.redis_state import RedisState
