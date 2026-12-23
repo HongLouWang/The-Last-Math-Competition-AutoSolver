@@ -15,6 +15,7 @@
   "submit": { "mode": "manual", "recheck_upstream": true, "max_prs_per_hour": 6 },
   "pr_tracker": { "poll_minutes": 10 },
   "rework": { "enabled": true, "mode": "manual", "detect": "closed", "resubmit_strategy": "new_pr", "max_submissions_per_problem": 10, "poll_minutes": 10 },
+  "control": { "read_workers": 4, "max_reply_bytes": 1048576, "stream_maxlen": 10000, "clock_skew_seconds": 60 },
   "resumer": { "interval_seconds": 60, "max_crash_retries": 3, "unknown_reset_probe_minutes": 15 },
   "isolation": {
     "enabled": true,
