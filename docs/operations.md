@@ -241,3 +241,36 @@ Example `config.json` excerpt:
 
 - **`needs_reauth` status:** Re-run `tlmc account login <provider> --name <existing-name>` to overwrite credentials and restore `active` status.
 - **Z.ai reset endpoint:** Never call `POST /api/v1/coding-plan/reset/status` manually; it consumes a limited reset allowance.
+
+---
+
+## 4. PR Rework Service & Redis Control Channel
+
+### 4.1 PR Rework (`tlmc run pr-rework`)
+
+`pr-rework` runs alongside `pr-tracker` under supervisord. It detects rejected PRs (configured via `rework.detect`:
+`closed`, `changes_requested`, or `both`), collects PR comments/reviews/inline comments/failed CI logs, summarizes
+actionable reasons (AI summarizer with heuristic fallback; unknown reasons are marked `reason_unknown` for manual
+review), and spawns a new rework task through the standard prover → checks → reviewer pipeline.
+
+- **Submission limits:** Global default `rework.max_submissions_per_problem` (default `10`, first submission included)
+  plus optional per-problem overrides (`problems.rework_max_submissions`). Once reached, the problem transitions to
+  `resubmit_exhausted` until unlocked via `tlmc rework unlock <problem_id> [--limit N]` or the Dashboard.
+- **Resubmission strategies (`rework.resubmit_strategy`):** `new_pr` (default, new branch + PR superseding the old one),
+  `update_or_new`, or `reopen`.
+
+### 4.2 Redis Control Channel (`tlmc run control`)
+
+AutoResolver exposes **no HTTP server**. The Dashboard Server communicates with AutoResolver over signed Redis Streams
+RPC (`tlmc:ctl:*`):
+
+1. Generate a shared 64-hex HMAC key and place the identical value in `SK/sk.json` (`control_hmac_key`) or env
+   `TLMC_CONTROL_HMAC_KEY` on both AutoResolver and the Dashboard Server:
+   ```bash
+   python3 -c "import secrets; print(secrets.token_hex(32))"
+   ```
+2. Restrict the Dashboard's Redis account with an ACL limited to the control prefix:
+   ```
+   user tlmc_dashboard on >STRONG_PASSWORD ~tlmc:ctl:* -@all +xadd +blpop +ping
+   ```
+3. Verify locally with `tlmc control call status '{}'`.
