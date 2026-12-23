@@ -31,6 +31,15 @@ def prover_resume_prompt(round_n: int) -> str:
     )
 
 
+def prover_rework_prompt(max_rounds: int, context: str) -> str:
+    return (
+        "A previous submission for this conjecture was rejected upstream. Read problem/REWORK.md for the reviewer's "
+        "reasons and start from the previous files already placed in submission/. Fix every issue (or change "
+        f"direction if the rejection shows the verdict is wrong). This is round 1 of {max_rounds}. Follow AGENTS.md "
+        "and write result.json when done.\n\n--- REJECTION ---\n" + context
+    )
+
+
 def review_prompt(problem_id: str, has_prior: bool) -> str:
     prior = (" PRIOR_REVIEW.json contains your previous verdict; check each listed issue, but review everything "
              "again.") if has_prior else ""
