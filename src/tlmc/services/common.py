@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from tlmc.config import Settings
 from tlmc.db.models import Task
 from tlmc.redis_state import RedisState
-from tlmc.states import Pause, TaskState as S
+from tlmc.states import Pause
+from tlmc.states import TaskState as S
 
 ACTIVE_STATES = (S.QUEUED, S.PROVING, S.CHECKING, S.REVIEWING)
 

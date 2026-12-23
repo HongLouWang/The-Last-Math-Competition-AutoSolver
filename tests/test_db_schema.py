@@ -46,6 +46,7 @@ def test_only_one_open_task_per_problem(engine):
 
 def test_accounts_table_and_foreign_key_columns_exist(engine):
     from sqlalchemy import inspect
+
     from tlmc.db.models import Account
 
     with session_scope(engine) as s:

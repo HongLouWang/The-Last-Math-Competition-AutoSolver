@@ -4,8 +4,7 @@ from pathlib import Path
 import pytest
 
 from tlmc.config import load_settings, repo_root
-from tlmc.workspace import (ContractError, create_review_sandbox, create_task_workspace, read_result,
-                            rules_excerpt)
+from tlmc.workspace import ContractError, create_review_sandbox, create_task_workspace, read_result, rules_excerpt
 
 README = "# T\n\n## Rules\n\n### Rules for Problem Solvers\n1. Do it.\n\n## Leaderboard\n| x |\n"
 

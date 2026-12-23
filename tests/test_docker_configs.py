@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from tlmc.config import repo_root
 

@@ -13,7 +13,7 @@ from tlmc.agents.base import FailureKind
 from tlmc.agents.fake import FakeAgentRunner, fail_result, ok_result
 from tlmc.checker import CheckItem, CheckResult
 from tlmc.config import load_settings, repo_root
-from tlmc.db.models import Account, AgentRun, Round, Task
+from tlmc.db.models import Account, Round, Task
 from tlmc.db.session import session_scope, utcnow
 from tlmc.quota.base import QuotaReading
 from tlmc.redis_state import RedisState
@@ -93,7 +93,7 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
     pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sandboxes")
 
     codex_a1 = _seed_account(engine, ring, "codex-1", "codex", ["prover", "reviewer"], priority=10)
-    codex_a2 = _seed_account(engine, ring, "codex-2", "codex", ["prover", "reviewer"], priority=20)
+    _seed_account(engine, ring, "codex-2", "codex", ["prover", "reviewer"], priority=20)
     agy_r1 = _seed_account(engine, ring, "agy-1", "agy", ["reviewer"], priority=10)
 
     seed_problems(engine, ["00000000001"])

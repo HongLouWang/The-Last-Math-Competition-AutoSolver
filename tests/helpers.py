@@ -14,7 +14,8 @@ from tlmc.db.models import Problem, Round, Task
 from tlmc.db.repo import ProblemSnapshot, create_task, transition, upsert_problems
 from tlmc.db.session import session_scope, utcnow
 from tlmc.quota.base import QuotaStatus
-from tlmc.states import LocalStatus, TaskState as S
+from tlmc.states import LocalStatus
+from tlmc.states import TaskState as S
 
 
 class Gate:
