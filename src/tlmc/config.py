@@ -184,6 +184,13 @@ class ResumerCfg(_Strict):
     unknown_reset_probe_minutes: int = Field(15, ge=1)
 
 
+class ControlCfg(_Strict):
+    read_workers: int = Field(4, ge=1, le=16)
+    max_reply_bytes: int = Field(1048576, ge=4096)
+    stream_maxlen: int = Field(10000, ge=100)
+    clock_skew_seconds: int = Field(60, ge=5)
+
+
 class Settings(_Strict):
     max_parallel: int = Field(8, ge=1)
     adaptive_concurrency: bool = True
@@ -204,6 +211,7 @@ class Settings(_Strict):
     resumer: ResumerCfg = ResumerCfg()
     accounts: AccountsCfg = AccountsCfg()
     isolation: IsolationCfg = IsolationCfg()
+    control: ControlCfg = ControlCfg()
 
     def effective_blocked_urls(self) -> list[str]:
         """Return deduplicated network blocklist entries including configured repos when enabled."""
@@ -244,6 +252,8 @@ class Secrets(BaseModel):
     account_master_key: SecretStr | None = None
     #: Optional keyring of historical master keys for key rotation.
     account_master_keys: dict[str, SecretStr] = Field(default_factory=dict)
+    #: Shared 64-hex HMAC key for the Redis control channel.
+    control_hmac_key: SecretStr | None = None
 
 
 _ENV_SECRET_MAP: tuple[tuple[str, str], ...] = (
@@ -252,6 +262,7 @@ _ENV_SECRET_MAP: tuple[tuple[str, str], ...] = (
     ("TLMC_GITHUB_TOKEN", "github_token"),
     ("TLMC_ZAI_OAUTH_TOKEN", "zai_oauth_token"),
     ("TLMC_ACCOUNT_MASTER_KEY", "account_master_key"),
+    ("TLMC_CONTROL_HMAC_KEY", "control_hmac_key"),
 )
 
 
