@@ -8,7 +8,7 @@ import os
 from tlmc.proc import Runner, run_cmd
 
 PR_LIST_FIELDS = "number,title,headRefName,author,files,url"
-PR_VIEW_FIELDS = "number,state,mergedAt,closedAt,comments,reviews,url"
+PR_VIEW_FIELDS = "number,state,mergedAt,closedAt,comments,reviews,url,reviewDecision,statusCheckRollup,headRefName"
 
 
 class GhError(Exception):
@@ -44,3 +44,16 @@ class GhClient:
 
     def repo_sync(self, fork: str) -> None:
         self._gh("repo", "sync", fork, "--branch", "main")
+
+    def pr_inline_comments(self, repo: str, number: int) -> list[dict]:
+        out = self._gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate").strip()
+        return json.loads(out or "[]")
+
+    def pr_failed_log(self, repo: str, run_id: str) -> str:
+        return self._gh("run", "view", str(run_id), "--repo", repo, "--log-failed")[-8000:]
+
+    def pr_close(self, repo: str, number: int, comment: str) -> None:
+        self._gh("pr", "close", str(number), "--repo", repo, "--comment", comment)
+
+    def pr_reopen(self, repo: str, number: int) -> None:
+        self._gh("pr", "reopen", str(number), "--repo", repo)
