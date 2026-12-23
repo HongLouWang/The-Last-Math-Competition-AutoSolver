@@ -24,3 +24,16 @@ code, and execute build tools. Run it with container isolation and least privile
 2. Keep `SK/sk.json` at mode `0600` (verified by `tlmc doctor`).
 3. Prefer environment variables (`TLMC_PG_URL`, `TLMC_REDIS_URL`, `TLMC_GITHUB_TOKEN`) injected by your orchestrator over persistent plaintext files when possible.
 4. Do not enable `var/autostart` until `tlmc doctor` passes and you have reviewed `config.json` (`dry_run`, `max_parallel`, `submit.mode`).
+
+## 3. Redis Control Channel & PR Rework Boundaries
+
+- **No resolver HTTP port:** All Dashboard reads and writes go over Redis Streams (`tlmc:ctl:req` / `tlmc:ctl:rep:*`)
+  authenticated by HMAC-SHA256 (`control_hmac_key`), clock-skew checks (±60 s), and single-use nonces.
+- **At-most-once writes:** `tlmc run control` acknowledges stream entries before executing write actions; pending entries
+  left by a crash return `503 interrupted` and are never replayed.
+- **Protected config keys:** `dry_run`, `isolation.*`, `github_id`, `fork_repo`, `upstream_repo`, `lean.*`,
+  `quota.glm_*`, `accounts.*`, and `control.*` require explicit `confirm: true` and a non-empty `reason`; `SK/sk.json`
+  is never exposed or editable through the control channel.
+- **PR feedback ingestion:** Untrusted upstream PR comments and CI logs are summarized by `pr-rework` into
+  `problem/REWORK.md`; deterministic Lean/axiom checks and isolated reviewer sandboxes remain enforced before any
+  resubmission.
