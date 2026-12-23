@@ -14,7 +14,7 @@ from tlmc.proc import CmdResult
 
 def _ok_cmd(args, **_kwargs) -> CmdResult:
     now = utcnow()
-    return CmdResult(list(args), 0, "leanprover/lean4:v4.37.1 (default)\n", "", False, False, now, now)
+    return CmdResult(list(args), 0, "leanprover/lean4:4.37.1 (default)\n", "", False, False, now, now)
 
 
 def test_init_workspace_creates_safe_config_and_0600_secrets(tmp_path: Path):

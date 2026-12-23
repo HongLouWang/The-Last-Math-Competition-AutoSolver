@@ -239,13 +239,15 @@ def run_doctor(
         detail = "elan, lake, lean found"
         if settings is not None:
             r = run_fn(["elan", "toolchain", "list"], cwd=repo_root(), timeout_s=15)
-            want = settings.lean.toolchain
-            if r.returncode == 0 and want not in r.stdout:
+            want = settings.lean.toolchain.strip()
+            candidates = {want, want.replace(":v", ":")}
+            installed = r.stdout.strip()
+            if r.returncode == 0 and not any(c in installed for c in candidates):
                 rows.append(
                     CheckRow(
                         "lean",
                         tc_fail_status,
-                        f"toolchain {want!r} not installed",
+                        f"toolchain {want!r} not in elan list ({installed or 'empty'})",
                         f"run `elan toolchain install {want}`",
                     )
                 )
