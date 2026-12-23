@@ -24,19 +24,32 @@
 
 无需任何付费 AI 账号、GitHub Token 或 Mathlib 大文件下载，即可完整体验两轮状态机闭环（第 1 轮因 `sorry` 被确定性校验拦截打回 → 第 2 轮修复、通过校验并经独立评审进入 `READY_TO_SUBMIT`）。
 
-### 方式 A：Docker Compose（推荐，内置真实 Lean 4 + LaTeX 工具链）
+### 方式 A：一键 Docker 部署（推荐，内置真实 Lean 4 + LaTeX 工具链）
 
 ```bash
-# 1. 启动 PostgreSQL 与 Redis
-docker compose up -d postgres redis
+# 1. 一键初始化 .env / config.json / SK/sk.json、启动数据库、执行迁移并运行真实工具链演示
+./scripts/deploy.sh --demo
 
-# 2. 执行数据库迁移并检查容器环境
+# 或使用 Docker Compose 分步执行：
+docker compose up -d postgres redis
 docker compose run --rm app tlmc db upgrade
 docker compose run --rm app tlmc doctor --offline --require-toolchain
-
-# 3. 运行真实工具链演示（真跑 `lake build`、`#print axioms` 和 `latexmk -pdf`）
 docker compose run --rm app tlmc demo --real-toolchain
 ```
+
+如需将 **PostgreSQL 与 Redis 拆分作为独立 Docker 服务部署**，或让 TLMC **接入外部/自定义 PostgreSQL 与 Redis 连接**：
+
+```bash
+# 仅独立部署 PostgreSQL + Redis 容器（docker/infra/compose.yaml）
+./scripts/deploy.sh --infra-only
+
+# 仅部署 app 容器，并连接到自定义 PostgreSQL 与 Redis
+./scripts/deploy.sh --external-db \
+  --pg-url "postgresql://tlmc:CHANGE_ME@127.0.0.1:5432/tlmc" \
+  --redis-url "redis://:CHANGE_ME@127.0.0.1:6379/0"
+```
+
+你也可以通过 `.env`（参考 `.env.example`）、`TLMC_PG_URL` / `TLMC_REDIS_URL`、分段环境变量（`TLMC_PG_HOST` / `TLMC_REDIS_HOST` 等）或 `SK/sk.json`（`tlmc init --pg-url ... --redis-url ...`）自由配置连接。详见 [运维与多账号管理手册](docs/operations.md)。
 
 ### 方式 B：本地 Python 3.12+（快速模式）
 

@@ -93,13 +93,16 @@ def _verdict_lines(v: dict | None) -> list[str]:
     return lines
 
 
-def history(s: Session, problem_id: str) -> str:
+def history(s: Session, problem_id: str, *, redact_external: bool = False) -> str:
     p = s.get(Problem, problem_id)
     if p is None:
         return f"problem {problem_id} not found\n"
     out = [f"# History of conjecture {problem_id}", f"upstream: {p.upstream_status}  local: {p.local_status}"]
     if p.unprovable_category:
-        out.append(f"unprovable: {p.unprovable_category}  report: {p.unprovable_report_path or '-'}")
+        if redact_external:
+            out.append(f"unprovable: {p.unprovable_category}")
+        else:
+            out.append(f"unprovable: {p.unprovable_category}  report: {p.unprovable_report_path or '-'}")
     if p.triage_score is not None:
         out.append(f"triage: score={p.triage_score} notes={p.triage_notes}")
     tasks = s.scalars(select(Task).where(Task.problem_id == problem_id).order_by(Task.created_at)).all()
@@ -117,7 +120,7 @@ def history(s: Session, problem_id: str) -> str:
             if line:
                 out.append(line)
             out += _verdict_lines(r.review_verdict)
-            if r.review_report_path:
+            if r.review_report_path and not redact_external:
                 out.append(f"review report: {r.review_report_path}")
             labels = [f"#{x.id} {x.role}/{x.agent}" + (f" session {x.session_id}" if x.session_id else "")
                       for x in runs if x.round_n == r.n]
@@ -127,7 +130,10 @@ def history(s: Session, problem_id: str) -> str:
             out += ["last feedback sent to the prover:", t.last_feedback[:2000]]
         sub = s.scalar(select(Submission).where(Submission.task_id == t.id))
         if sub is not None:
-            out.append(f"submission: {sub.submission_dir} PR #{sub.pr_number} {sub.pr_url} ({sub.pr_state})")
+            if redact_external:
+                out.append(f"submission: PR #{sub.pr_number} ({sub.pr_state})")
+            else:
+                out.append(f"submission: {sub.submission_dir} PR #{sub.pr_number} {sub.pr_url} ({sub.pr_state})")
     return "\n".join(out) + "\n"
 
 

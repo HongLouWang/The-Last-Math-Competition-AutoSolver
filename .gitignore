@@ -243,3 +243,5 @@ AGENTS.local.md
 # Local Docker Compose overrides (agent CLI mounts, local credentials)
 compose.override.yaml
 docker-compose.override.yml
+
+/net-commander

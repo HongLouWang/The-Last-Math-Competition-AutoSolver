@@ -10,7 +10,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/opt/venv/bin:/opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      curl ca-certificates git gnupg zstd postgresql-client supervisor \
+      bubblewrap curl ca-certificates git gnupg zstd postgresql-client supervisor \
       texlive-latex-base texlive-latex-recommended texlive-latex-extra \
       texlive-fonts-recommended texlive-science latexmk \
     && rm -rf /var/lib/apt/lists/*

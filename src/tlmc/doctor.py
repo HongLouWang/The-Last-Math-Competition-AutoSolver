@@ -19,6 +19,7 @@ from tlmc.accounts.sandbox import atomic_write_0600
 from tlmc.config import Secrets, Settings, load_secrets, load_settings, repo_root, secrets_path, settings_path
 from tlmc.db.models import SCHEMA
 from tlmc.db.session import make_engine
+from tlmc.isolation import available_fs_sandbox
 from tlmc.paths import var_dir
 from tlmc.proc import Runner, run_cmd
 
@@ -54,6 +55,8 @@ def init_workspace(
     *,
     github_id: str | None = None,
     fork_repo: str | None = None,
+    pg_url: str | None = None,
+    redis_url: str | None = None,
     force: bool = False,
 ) -> InitResult:
     """Create safe default ``config.json``, ``SK/sk.json`` (0600), and ``var/`` skeleton."""
@@ -80,6 +83,10 @@ def init_workspace(
     if force or not sk_dst.exists():
         sk_src = tpl_root / "SK" / "sk.json.example"
         sk_data = json.loads(sk_src.read_text(encoding="utf-8"))
+        if pg_url and pg_url.strip():
+            sk_data["pg_url"] = pg_url.strip()
+        if redis_url and redis_url.strip():
+            sk_data["redis_url"] = redis_url.strip()
         sk_data["account_master_key"] = generate_master_key()
         atomic_write_0600(sk_dst, json.dumps(sk_data, indent=2) + "\n")
         sk_created = True
@@ -136,6 +143,13 @@ def _default_pg_probe(pg_url: str) -> CheckRow:
         finally:
             eng.dispose()
     except Exception as exc:
+        if "CHANGE_ME" in pg_url:
+            return CheckRow(
+                "postgres",
+                "FAIL",
+                f"connection failed (placeholder password in pg_url): {exc}",
+                "replace CHANGE_ME in SK/sk.json or set TLMC_PG_URL (or TLMC_PG_HOST/...)",
+            )
         return CheckRow("postgres", "FAIL", f"connection failed: {exc}", "verify pg_url / TLMC_PG_URL and PostgreSQL service")
 
 
@@ -151,6 +165,13 @@ def _default_redis_probe(redis_url: str) -> CheckRow:
         finally:
             client.close()
     except Exception as exc:
+        if "CHANGE_ME" in redis_url:
+            return CheckRow(
+                "redis",
+                "FAIL",
+                f"connection failed (placeholder password in redis_url): {exc}",
+                "replace CHANGE_ME in SK/sk.json or set TLMC_REDIS_URL (or TLMC_REDIS_HOST/...)",
+            )
         return CheckRow("redis", "FAIL", f"connection failed: {exc}", "verify redis_url / TLMC_REDIS_URL and Redis service")
 
 
@@ -301,7 +322,31 @@ def run_doctor(
         else:
             rows.append(CheckRow("agent_clis", "OK", f"found: {', '.join(clis)}"))
 
-    # 11. Runtime var dir writable
+    # 11. Isolation configuration & sandbox backend
+    if settings is not None:
+        iso = settings.isolation
+        if not iso.enabled:
+            rows.append(CheckRow("isolation", "WARN", "disabled in config.json", "set isolation.enabled=true to isolate agent runs"))
+        else:
+            sb_backend = available_fs_sandbox()
+            blocked_n = len(settings.effective_blocked_urls())
+            detail = (
+                f"triage={iso.triage}, resolve={iso.resolve}, fs={iso.filesystem} "
+                f"(backend={sb_backend or 'none'}), net={iso.network} (blocked_urls={blocked_n})"
+            )
+            if iso.filesystem and sb_backend is None:
+                rows.append(
+                    CheckRow(
+                        "isolation",
+                        "WARN",
+                        detail,
+                        "install bubblewrap (Linux) or run on macOS with sandbox-exec for OS filesystem isolation",
+                    )
+                )
+            else:
+                rows.append(CheckRow("isolation", "OK", detail))
+
+    # 12. Runtime var dir writable
     vdir = var_dir()
     try:
         vdir.mkdir(parents=True, exist_ok=True)

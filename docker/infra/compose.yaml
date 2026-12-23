@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: ${TLMC_PG_IMAGE:-postgres:16-alpine}
+    container_name: ${TLMC_PG_CONTAINER_NAME:-tlmc-postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${TLMC_PG_USER:-tlmc}
+      POSTGRES_PASSWORD: ${TLMC_PG_PASSWORD:-tlmc}
+      POSTGRES_DB: ${TLMC_PG_DB:-tlmc}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${TLMC_PG_PORT:-5432}:5432"
+    volumes:
+      - tlmc_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  redis:
+    image: ${TLMC_REDIS_IMAGE:-redis:7-alpine}
+    container_name: ${TLMC_REDIS_CONTAINER_NAME:-tlmc-redis}
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${TLMC_REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --appendonly yes --appendfsync everysec
+        fi
+    ports:
+      - "127.0.0.1:${TLMC_REDIS_PORT:-6379}:6379"
+    volumes:
+      - tlmc_redisdata:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping
+          else
+            redis-cli ping
+          fi | grep -q PONG
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  tlmc_pgdata:
+  tlmc_redisdata:

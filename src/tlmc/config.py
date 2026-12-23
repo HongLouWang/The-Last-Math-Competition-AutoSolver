@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote_plus
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -22,6 +23,12 @@ class _Strict(BaseModel):
 
 AgentCliId = Literal["zcode", "agy", "codex"]
 SelectionPolicy = Literal["earliest_reset_balanced", "most_headroom", "priority_drain"]
+IsolationRole = Literal["triage", "prover", "reviewer"]
+
+DEFAULT_BLOCKED_URLS: tuple[str, ...] = (
+    "github.com/RSI-Labs/The-Last-Math-Competition",
+    "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver",
+)
 
 
 class RoleAgentSpec(_Strict):
@@ -89,6 +96,28 @@ class AccountsCfg(_Strict):
     rate_limit_cooldown_seconds: int = Field(300, ge=10)
     rate_limit_max_cooldown_seconds: int = Field(3600, ge=30)
     github_min_remaining: float = Field(0.05, ge=0, le=1)
+
+
+class IsolationCfg(_Strict):
+    enabled: bool = True
+    triage: bool = True
+    resolve: bool = True
+    filesystem: bool = True
+    network: bool = True
+    block_configured_repos: bool = True
+    blocked_urls: list[str] = Field(default_factory=lambda: list(DEFAULT_BLOCKED_URLS))
+    extra_blocked_paths: list[str] = Field(default_factory=list)
+
+    def stage_active(self, role: IsolationRole) -> bool:
+        if not self.enabled:
+            return False
+        return self.triage if role == "triage" else self.resolve
+
+    def filesystem_active(self, role: IsolationRole) -> bool:
+        return self.stage_active(role) and self.filesystem
+
+    def network_active(self, role: IsolationRole) -> bool:
+        return self.stage_active(role) and self.network
 
 
 QuotaRole = Literal["triage", "prover", "reviewer"]
@@ -161,6 +190,30 @@ class Settings(_Strict):
     pr_tracker: PrTrackerCfg = PrTrackerCfg()
     resumer: ResumerCfg = ResumerCfg()
     accounts: AccountsCfg = AccountsCfg()
+    isolation: IsolationCfg = IsolationCfg()
+
+    def effective_blocked_urls(self) -> list[str]:
+        """Return deduplicated network blocklist entries including configured repos when enabled."""
+        out: list[str] = []
+        seen: set[str] = set()
+
+        def _add(entry: str) -> None:
+            cleaned = entry.strip()
+            if not cleaned:
+                return
+            key = cleaned.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(cleaned)
+
+        for item in self.isolation.blocked_urls:
+            _add(item)
+        if self.isolation.block_configured_repos:
+            for repo in (self.upstream_repo, self.fork_repo):
+                r = repo.strip().strip("/")
+                if r and "your-github-id" not in r.lower():
+                    _add(f"github.com/{r}")
+        return out
 
 
 class Secrets(BaseModel):
@@ -189,16 +242,67 @@ _ENV_SECRET_MAP: tuple[tuple[str, str], ...] = (
 )
 
 
+def _build_pg_url_from_prefix(prefix: str) -> str | None:
+    """Synthesize a PostgreSQL URL from ``{prefix}HOST/PORT/USER/PASSWORD/DB`` when HOST is set."""
+    host = os.environ.get(f"{prefix}HOST", "").strip()
+    if not host:
+        return None
+    port = os.environ.get(f"{prefix}PORT", "").strip() or "5432"
+    user = os.environ.get(f"{prefix}USER", "").strip() or "tlmc"
+    password = os.environ.get(f"{prefix}PASSWORD", "").strip()
+    db = os.environ.get(f"{prefix}DB", "").strip() or "tlmc"
+    auth = f"{quote_plus(user)}:{quote_plus(password)}" if password else quote_plus(user)
+    return f"postgresql://{auth}@{host}:{port}/{quote_plus(db)}"
+
+
+def _build_redis_url_from_prefix(prefix: str) -> str | None:
+    """Synthesize a Redis URL from ``{prefix}HOST/PORT/USER/PASSWORD/DB`` when HOST is set."""
+    host = os.environ.get(f"{prefix}HOST", "").strip()
+    if not host:
+        return None
+    port = os.environ.get(f"{prefix}PORT", "").strip() or "6379"
+    user = os.environ.get(f"{prefix}USER", "").strip()
+    password = os.environ.get(f"{prefix}PASSWORD", "").strip()
+    db = os.environ.get(f"{prefix}DB", "").strip() or "0"
+    if user:
+        auth = f"{quote_plus(user)}:{quote_plus(password)}@"
+    elif password:
+        auth = f":{quote_plus(password)}@"
+    else:
+        auth = ""
+    return f"redis://{auth}{host}:{port}/{db}"
+
+
 def _env_secrets() -> dict[str, str]:
     out: dict[str, str] = {}
     for env_key, field_name in _ENV_SECRET_MAP:
         val = os.environ.get(env_key, "").strip()
         if val:
             out[field_name] = val
+    if "pg_url" not in out:
+        pg_url = _build_pg_url_from_prefix("TLMC_PG_")
+        if pg_url:
+            out["pg_url"] = pg_url
+    if "redis_url" not in out:
+        redis_url = _build_redis_url_from_prefix("TLMC_REDIS_")
+        if redis_url:
+            out["redis_url"] = redis_url
     if "zai_oauth_token" not in out:
         zai = os.environ.get("ZAI_API_KEY", "").strip()
         if zai:
             out["zai_oauth_token"] = zai
+    return out
+
+
+def _default_container_secrets() -> dict[str, str]:
+    """Return container-bundled connection fallbacks when no explicit config is provided."""
+    out: dict[str, str] = {}
+    pg_url = os.environ.get("TLMC_DEFAULT_PG_URL", "").strip() or _build_pg_url_from_prefix("TLMC_DEFAULT_PG_")
+    if pg_url:
+        out["pg_url"] = pg_url
+    redis_url = os.environ.get("TLMC_DEFAULT_REDIS_URL", "").strip() or _build_redis_url_from_prefix("TLMC_DEFAULT_REDIS_")
+    if redis_url:
+        out["redis_url"] = redis_url
     return out
 
 
@@ -236,13 +340,29 @@ def load_settings(path: Path | None = None) -> Settings:
 
 def load_secrets(path: Path | None = None) -> Secrets:
     p = secrets_path(path)
-    env_vals = _env_secrets() if path is None else {}
+    if path is not None:
+        if p.is_file():
+            return Secrets.model_validate(_normalize_secrets(json.loads(p.read_text(encoding="utf-8"))))
+        raise FileNotFoundError(
+            f"{p} not found; copy SK/sk.json.example to SK/sk.json or set TLMC_PG_URL and TLMC_REDIS_URL"
+        )
+
+    file_vals = _normalize_secrets(json.loads(p.read_text(encoding="utf-8"))) if p.is_file() else {}
+    env_vals = _env_secrets()
+    merged = dict(file_vals)
+    merged.update(env_vals)
+
+    defaults = _default_container_secrets()
+    for field in ("pg_url", "redis_url"):
+        if field not in env_vals and field in defaults:
+            current = merged.get(field)
+            if field not in merged or "CHANGE_ME" in str(current or ""):
+                merged[field] = defaults[field]
+
     if p.is_file():
-        merged = _normalize_secrets(json.loads(p.read_text(encoding="utf-8")))
-        merged.update(env_vals)
         return Secrets.model_validate(merged)
-    if path is None and not os.environ.get("TLMC_SECRETS", "").strip() and env_vals:
-        return Secrets.model_validate(env_vals)
+    if not os.environ.get("TLMC_SECRETS", "").strip() and (env_vals or "pg_url" in merged or "redis_url" in merged):
+        return Secrets.model_validate(merged)
     raise FileNotFoundError(
         f"{p} not found; copy SK/sk.json.example to SK/sk.json or set TLMC_PG_URL and TLMC_REDIS_URL"
     )

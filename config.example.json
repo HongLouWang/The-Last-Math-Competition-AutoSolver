@@ -14,5 +14,18 @@
   "lean": { "toolchain": "leanprover/lean4:v4.37.1", "mathlib_tag": "v4.37.1", "build_semaphore": 3 },
   "submit": { "mode": "manual", "recheck_upstream": true, "max_prs_per_hour": 6 },
   "pr_tracker": { "poll_minutes": 10 },
-  "resumer": { "interval_seconds": 60, "max_crash_retries": 3, "unknown_reset_probe_minutes": 15 }
+  "resumer": { "interval_seconds": 60, "max_crash_retries": 3, "unknown_reset_probe_minutes": 15 },
+  "isolation": {
+    "enabled": true,
+    "triage": true,
+    "resolve": true,
+    "filesystem": true,
+    "network": true,
+    "block_configured_repos": true,
+    "blocked_urls": [
+      "github.com/RSI-Labs/The-Last-Math-Competition",
+      "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver"
+    ],
+    "extra_blocked_paths": []
+  }
 }

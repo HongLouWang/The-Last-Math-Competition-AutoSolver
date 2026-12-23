@@ -18,6 +18,7 @@ from tlmc.config import Settings
 from tlmc.db.models import AgentRun, Problem
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope, utcnow
+from tlmc.isolation import build_isolation_spec
 from tlmc.paths import templates_dir
 from tlmc.redis_state import RedisState
 from tlmc.states import LocalStatus, UpstreamStatus
@@ -79,12 +80,22 @@ def parse_triage(path: Path, ids: list[str]) -> dict[str, TriageItem]:
     return out
 
 
-def prepare_workspace(base: Path, statements: dict[str, str]) -> Path:
+TRIAGE_ISOLATION_SECTION = (
+    "\n\n## Isolation boundaries\n\n"
+    "- Work strictly inside this directory; parent/host repository files and local mirrors are blocked.\n"
+    "- Do not access blocked competition or solver repositories on disk or over the network.\n"
+)
+
+
+def prepare_workspace(base: Path, statements: dict[str, str], settings: Settings | None = None) -> Path:
     ws = base / f"batch-{utcnow():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
     (ws / "problems").mkdir(parents=True)
     for pid, md in statements.items():
         (ws / "problems" / f"{pid}.md").write_text(md, encoding="utf-8")
-    shutil.copy2(templates_dir() / "AGENTS.triage.md", ws / "AGENTS.md")
+    agents_md = (templates_dir() / "AGENTS.triage.md").read_text(encoding="utf-8")
+    if settings is not None and settings.isolation.stage_active("triage"):
+        agents_md = agents_md.rstrip() + TRIAGE_ISOLATION_SECTION
+    (ws / "AGENTS.md").write_text(agents_md, encoding="utf-8")
     zcode_cfg = templates_dir() / "zcode.triage.json"
     if zcode_cfg.exists():
         (ws / ".zcode").mkdir()
@@ -118,10 +129,11 @@ def run_triage_batch(
             return 0
         if runner_factory is not None:
             active_runner = runner_factory(lease)
-    ws = prepare_workspace(base, statements)
+    ws = prepare_workspace(base, statements, settings=settings)
     req = AgentRequest(
         "triage", TRIAGE_PROMPT, ws, TRIAGE_TIMEOUT_S,
         log_dir=ws / ".tlmc" / "logs", env_overrides=lease.env_overrides if lease else None,
+        isolation=build_isolation_spec(settings, "triage"),
     )
     res = None
     try:

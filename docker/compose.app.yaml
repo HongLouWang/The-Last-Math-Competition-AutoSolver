@@ -1,0 +1,41 @@
+services:
+  app:
+    image: ${TLMC_IMAGE:-tlmc:local}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        LEAN_TOOLCHAIN: ${LEAN_TOOLCHAIN:-leanprover/lean4:v4.37.1}
+    restart: unless-stopped
+    init: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TLMC_ROOT: /app
+      TLMC_VAR_DIR: /app/var
+      TLMC_CONFIG: ${TLMC_CONFIG:-}
+      TLMC_PG_URL: ${TLMC_PG_URL:-}
+      TLMC_REDIS_URL: ${TLMC_REDIS_URL:-}
+      TLMC_PG_HOST: ${TLMC_PG_HOST:-}
+      TLMC_PG_PORT: ${TLMC_PG_PORT:-}
+      TLMC_PG_USER: ${TLMC_PG_USER:-}
+      TLMC_PG_PASSWORD: ${TLMC_PG_PASSWORD:-}
+      TLMC_PG_DB: ${TLMC_PG_DB:-}
+      TLMC_REDIS_HOST: ${TLMC_REDIS_HOST:-}
+      TLMC_REDIS_PORT: ${TLMC_REDIS_PORT:-}
+      TLMC_REDIS_USER: ${TLMC_REDIS_USER:-}
+      TLMC_REDIS_PASSWORD: ${TLMC_REDIS_PASSWORD:-}
+      TLMC_REDIS_DB: ${TLMC_REDIS_DB:-}
+      TLMC_GITHUB_TOKEN: ${TLMC_GITHUB_TOKEN:-}
+      TLMC_ZAI_OAUTH_TOKEN: ${TLMC_ZAI_OAUTH_TOKEN:-}
+      TLMC_ACCOUNT_MASTER_KEY: ${TLMC_ACCOUNT_MASTER_KEY:-}
+      TLMC_AUTO_MIGRATE: ${TLMC_AUTO_MIGRATE:-1}
+      TLMC_AUTOSTART: ${TLMC_AUTOSTART:-0}
+    volumes:
+      - ../var:/app/var
+      - ../SK:/app/SK
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

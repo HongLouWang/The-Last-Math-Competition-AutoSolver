@@ -48,15 +48,6 @@ Your work is checked by deterministic tools and then by an independent reviewer 
 only the conjecture, the rules and `submission/`. Rejections come back to you as feedback in
 this same session. You have at most {max_rounds} rounds.
 
-## Your memory and past context
+{memory_section}
 
-All past agent runs are archived and indexed. Use these commands (run from any directory):
-
-- `tlmc ctx history {problem_id}` — every previous attempt on this conjecture: verdicts,
-  reviewer rejections, unprovable reports. **Run this at the start of every round.**
-- `tlmc ctx search "<words>" --problem {problem_id}` — full-text search over past reasoning,
-  outputs and tool calls (add `--kind thinking` to search only reasoning).
-- `tlmc ctx show <agent_run_id> --steps 0..50` — read a past run step by step.
-- `tlmc ctx files <task_id>` — list archived files (old Lean/LaTeX versions, logs).
-
-Rules of the competition are in `RULES.md`.
+Rules of the competition are in `RULES.md`.{isolation_section}

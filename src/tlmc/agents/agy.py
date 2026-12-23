@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
 from tlmc.config import ReviewerCfg
+from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError
 
@@ -54,7 +55,7 @@ class AgyRunner:
         self._run = runner
         self._probe = quota_probe
 
-    def build_command(self, req: AgentRequest) -> list[str]:
+    def build_command(self, req: AgentRequest, schema_path: Path | None = None) -> list[str]:
         args = ["agy", "-p", req.prompt, "--model", self.cfg.model]
         if self.cfg.effort:  # spike S4: never combine --effort with a tier-suffixed model id
             args += ["--effort", self.cfg.effort]
@@ -65,7 +66,7 @@ class AgyRunner:
         args += ["--output-format", "json", "--print-timeout", f"{int(req.timeout_s)}s",
                  "--dangerously-skip-permissions"]
         if req.role == "reviewer":
-            args += ["--json-schema", str(self._schema)]
+            args += ["--json-schema", str(schema_path or self._schema)]
             if self.cfg.isolated_project:
                 args += ["--project", "tlmc-review"]
         return args
@@ -84,9 +85,26 @@ class AgyRunner:
         args = self.build_command(req)
         log_dir = req.log_dir or (req.cwd / ".tlmc-logs")
         log_dir.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, **req.env_overrides} if req.env_overrides else None
-        res = self._run(args, cwd=req.cwd, env=env, timeout_s=req.timeout_s + 300, cancel=req.cancel,
-                        stdout_path=log_dir / "agy.out", stderr_path=log_dir / "agy.err")
+        schema_arg = self._schema if req.role == "reviewer" else None
+        with isolated_execution(
+            args,
+            req.cwd,
+            os.environ,
+            req.env_overrides,
+            req.isolation,
+            log_dir=log_dir,
+            schema_path=schema_arg,
+        ) as (exec_args, exec_env, _):
+            env = exec_env if (req.env_overrides or req.isolation is not None) else None
+            res = self._run(
+                exec_args,
+                cwd=req.cwd,
+                env=env,
+                timeout_s=req.timeout_s + 300,
+                cancel=req.cancel,
+                stdout_path=log_dir / "agy.out",
+                stderr_path=log_dir / "agy.err",
+            )
         parsed = parse_print_result(res.stdout)
         session = parsed.get("conversation_id") if parsed else None
         usage = (parsed or {}).get("usage") or {}

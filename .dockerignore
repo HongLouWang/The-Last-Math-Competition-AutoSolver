@@ -9,6 +9,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 var/
+.env
+.env.*
+!.env.example
 SK/*
 !SK/sk.json.example
 config.json

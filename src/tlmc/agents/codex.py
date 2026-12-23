@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError
 
@@ -68,7 +69,7 @@ class CodexRunner:
         self._run = runner
         self._probe = quota_probe
 
-    def build_command(self, req: AgentRequest, last_msg_path: Path) -> list[str]:
+    def build_command(self, req: AgentRequest, last_msg_path: Path, schema_path: Path | None = None) -> list[str]:
         common = [
             "--dangerously-bypass-approvals-and-sandbox",
             "--skip-git-repo-check",
@@ -83,8 +84,9 @@ class CodexRunner:
         if req.resume_session and req.role != "reviewer":
             return ["codex", "exec", "resume", *common, req.resume_session, req.prompt]
         args = ["codex", "exec", "--cd", str(req.cwd), *common]
-        if req.role == "reviewer" and self._schema is not None:
-            args += ["--output-schema", str(self._schema)]
+        active_schema = schema_path if schema_path is not None else self._schema
+        if req.role == "reviewer" and active_schema is not None:
+            args += ["--output-schema", str(active_schema)]
         args.append(req.prompt)
         return args
 
@@ -104,12 +106,26 @@ class CodexRunner:
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         last_msg_path = log_dir / f"codex-{req.role}-{stamp}.last.txt"
         args = self.build_command(req, last_msg_path)
-        env = {**os.environ, **req.env_overrides} if req.env_overrides else None
-        res = self._run(
-            args, cwd=req.cwd, env=env, timeout_s=req.timeout_s, cancel=req.cancel,
-            stdout_path=log_dir / f"codex-{req.role}-{stamp}.out",
-            stderr_path=log_dir / f"codex-{req.role}-{stamp}.err",
-        )
+        schema_arg = self._schema if req.role == "reviewer" else None
+        with isolated_execution(
+            args,
+            req.cwd,
+            os.environ,
+            req.env_overrides,
+            req.isolation,
+            log_dir=log_dir,
+            schema_path=schema_arg,
+        ) as (exec_args, exec_env, _):
+            env = exec_env if (req.env_overrides or req.isolation is not None) else None
+            res = self._run(
+                exec_args,
+                cwd=req.cwd,
+                env=env,
+                timeout_s=req.timeout_s,
+                cancel=req.cancel,
+                stdout_path=log_dir / f"codex-{req.role}-{stamp}.out",
+                stderr_path=log_dir / f"codex-{req.role}-{stamp}.err",
+            )
         thread_id, tin, tout, parsed_msg, errors = parse_codex_jsonl(res.stdout)
         session = req.resume_session or thread_id
         output = last_msg_path.read_text(encoding="utf-8") if last_msg_path.is_file() else parsed_msg

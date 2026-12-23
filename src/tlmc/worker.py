@@ -19,9 +19,11 @@ from sqlalchemy import Engine, select
 from tlmc.agents.base import AgentRequest, AgentResult, AgentRunner, FailureKind
 from tlmc.checker import CheckResult
 from tlmc.config import Settings
+from tlmc.ctx import history as ctx_history
 from tlmc.db.models import AgentRun, Problem, Round, Task
 from tlmc.db.repo import add_event, set_unprovable, transition
 from tlmc.db.session import session_scope, utcnow
+from tlmc.isolation import build_isolation_spec
 from tlmc.pause import effective_pause
 from tlmc.prompts import prover_feedback_prompt, prover_initial_prompt, prover_resume_prompt, review_prompt
 from tlmc.redis_state import RedisState
@@ -244,19 +246,27 @@ class Worker:
         elif not self._gate("glm", S.PROVING):
             return
 
+        fs_isolated = settings.isolation.filesystem_active("prover")
         if resume_sid is None:
-            prompt = prover_initial_prompt(task.problem_id, settings.review.max_rounds)
+            prompt = prover_initial_prompt(task.problem_id, settings.review.max_rounds, isolated=fs_isolated)
         elif task.last_feedback:
             prompt = prover_feedback_prompt(task.round, settings.review.max_rounds, task.last_feedback)
         else:
             prompt = prover_resume_prompt(task.round)
         with session_scope(self.deps.engine) as s:
             self._round(s, task)
+            if fs_isolated:
+                (ws / "problem").mkdir(parents=True, exist_ok=True)
+                (ws / "problem" / "HISTORY.md").write_text(
+                    ctx_history(s, task.problem_id, redact_external=True),
+                    encoding="utf-8",
+                )
         (ws / "result.json").unlink(missing_ok=True)
         req = AgentRequest(
             "prover", prompt, ws, settings.prover.timeout_hours * 3600,
             resume_session=resume_sid, cancel=self.cancel, log_dir=ws / ".tlmc" / "logs",
             env_overrides=lease.env_overrides if lease else None,
+            isolation=build_isolation_spec(settings, "prover", lean_tpl=self.deps.lean_template),
         )
         res = None
         self._active_lease = lease
@@ -318,14 +328,16 @@ class Worker:
             candidate = ws / ".tlmc" / "reviews" / f"round-{task.round - 1}.json"
             prior = candidate if candidate.exists() else None
 
+        rev_isolation = build_isolation_spec(settings, "reviewer", lean_tpl=self.deps.lean_template)
         if not self._managed():
             if not self._gate("gemini", S.REVIEWING):
                 return
             sb = create_review_sandbox(self.deps.reviews_base, ws, str(task.id), task.round,
-                                       self.deps.lean_template, prior)
+                                       self.deps.lean_template, prior, settings=settings)
             req = AgentRequest("reviewer", review_prompt(task.problem_id, prior is not None), sb,
                                settings.reviewer.timeout_hours * 3600, cancel=self.cancel,
-                               log_dir=sb.parent / f"logs-{task.round}")
+                               log_dir=sb.parent / f"logs-{task.round}",
+                               isolation=rev_isolation)
             res = self.deps.reviewer.run(req)
             self._record_run(task, "reviewer", req, res)
             lease = None
@@ -350,11 +362,12 @@ class Worker:
                                    resume_after=resume_at or utcnow() + QUOTA_RETRY)
                     return
                 sb = create_review_sandbox(self.deps.reviews_base, ws, str(task.id), task.round,
-                                           self.deps.lean_template, prior)
+                                           self.deps.lean_template, prior, settings=settings)
                 req = AgentRequest(
                     "reviewer", review_prompt(task.problem_id, prior is not None), sb,
                     settings.reviewer.timeout_hours * 3600, cancel=self.cancel,
                     log_dir=sb.parent / f"logs-{task.round}", env_overrides=lease.env_overrides,
+                    isolation=rev_isolation,
                 )
                 runner = self.deps.runner_factory(lease) if self.deps.runner_factory else self.deps.reviewer
                 self._active_lease = lease
