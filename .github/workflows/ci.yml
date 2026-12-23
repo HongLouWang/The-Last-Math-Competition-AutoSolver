@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_docker_smoke:
+        description: "Force-run Docker image build and real-toolchain smoke test"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -17,11 +23,11 @@ jobs:
   lint-and-secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -40,9 +46,9 @@ jobs:
   unit-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -83,9 +89,9 @@ jobs:
       TLMC_REDIS_URL: redis://127.0.0.1:6379/0
       TLMC_TEST_PG_URL: postgresql://tlmc:tlmc@127.0.0.1:5432/tlmc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -112,19 +118,31 @@ jobs:
   docker-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Detect whether runtime/docker files changed
         id: filter
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.run_docker_smoke }}" = "true" ]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+            CHANGED=$(git diff --name-only "${BASE}...HEAD")
+          elif [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            CHANGED=$(git diff --name-only "${{ github.event.before }}...${{ github.sha }}")
+          else
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
-          if echo "$CHANGED" | grep -qvE '^docs/|\.md$'; then
+          if echo "$CHANGED" | grep -qvE '^(docs/|.*\.md$|The-Last-Math-Competition-AutoResolver-Dashboard-Server$|The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -132,11 +150,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.filter.outputs.run == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build TLMC image
         if: steps.filter.outputs.run == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile

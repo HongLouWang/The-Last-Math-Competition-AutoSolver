@@ -3,7 +3,7 @@ import pytest
 
 from tests.helpers import FakeSpawner, force_state, new_task, seed_problems
 from tlmc.config import load_settings, repo_root
-from tlmc.db.models import Problem, Rejection, Submission, Task
+from tlmc.db.models import Problem, Rejection, Submission
 from tlmc.db.session import session_scope
 from tlmc.redis_state import RedisState
 from tlmc.rework.repo import unlock
