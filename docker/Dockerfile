@@ -23,9 +23,11 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
  && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 
-# Lean 4 toolchain via elan (shared across users)
+# Lean 4 toolchain via elan (shared across users; explicitly materialize so the image works offline)
 RUN curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-      | sh -s -- -y --no-modify-path --default-toolchain "${LEAN_TOOLCHAIN}" \
+      | sh -s -- -y --no-modify-path --default-toolchain none \
+ && elan toolchain install "${LEAN_TOOLCHAIN}" \
+ && elan default "${LEAN_TOOLCHAIN}" \
  && chmod -R a+rX /opt/elan
 
 WORKDIR /app
