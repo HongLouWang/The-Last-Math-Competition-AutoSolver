@@ -25,7 +25,7 @@ def test_rules_excerpt():
 
 
 def test_workspace_layout_and_contract(tmp_path: Path, template: Path):
-    s = load_settings(repo_root() / "config.json")
+    s = load_settings(repo_root() / "config.example.json")
     ws = create_task_workspace(tmp_path / "runs", "00000000001", "t-1", "# 00000000001\nstmt", "## Rules", s, template)
     assert (ws / "problem" / "ORIGINAL.md").read_text().startswith("# 00000000001")
     agents = (ws / "AGENTS.md").read_text()
@@ -47,7 +47,7 @@ def test_workspace_layout_and_contract(tmp_path: Path, template: Path):
 
 
 def test_review_sandbox_is_isolated(tmp_path: Path, template: Path):
-    s = load_settings(repo_root() / "config.json")
+    s = load_settings(repo_root() / "config.example.json")
     ws = create_task_workspace(tmp_path / "runs", "00000000001", "t-1", "# 1", "## Rules", s, template)
     (ws / "result.json").write_text("{}")
     (ws / ".tlmc").mkdir(exist_ok=True)

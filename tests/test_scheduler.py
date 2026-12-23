@@ -13,7 +13,7 @@ pytestmark = pytest.mark.integration
 
 
 def cfg(triage=False, **kw):
-    s = load_settings(repo_root() / "config.json")
+    s = load_settings(repo_root() / "config.example.json")
     return s.model_copy(update={"triage": s.triage.model_copy(update={"enabled": triage}), **kw})
 
 

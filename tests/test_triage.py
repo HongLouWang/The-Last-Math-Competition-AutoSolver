@@ -33,7 +33,7 @@ def test_triage_batch_scores_problems(engine, tmp_path: Path):
         return ok_result("zcode", session_id="sess_t")
 
     rs = RedisState(fakeredis.FakeRedis())
-    settings = load_settings(repo_root() / "config.json")
+    settings = load_settings(repo_root() / "config.example.json")
     assert run_triage_batch(engine, FakeAgentRunner("zcode", [step]), settings, rs, tmp_path / "triage") == 2
     with session_scope(engine) as s:
         p1 = s.get(Problem, IDS[0])
@@ -51,7 +51,7 @@ def test_triage_batch_scores_problems(engine, tmp_path: Path):
 def test_triage_failure_leaves_scores_empty(engine, tmp_path: Path):
     seed_problems(engine, IDS[:1])
     runner = FakeAgentRunner("zcode", [lambda r: fail_result("zcode", FailureKind.quota, "1310")])
-    settings = load_settings(repo_root() / "config.json")
+    settings = load_settings(repo_root() / "config.example.json")
     assert run_triage_batch(engine, runner, settings, RedisState(fakeredis.FakeRedis()), tmp_path / "t") == 0
     with session_scope(engine) as s:
         assert s.get(Problem, IDS[0]).triage_score is None

@@ -1505,10 +1505,10 @@ S1 established the default (highest) level. Triage wants `triage.reasoning_level
 the workspace config from S1 Step 3 with the `low` suffix and read the level back:
 
 ```bash
-ssh -p 2208 root@your-server.example 'mkdir -p /tmp/tlmc-tri/.zcode && cd /tmp/tlmc-tri && \
+ssh -p <ssh-port> root@your-server.example 'mkdir -p /tmp/tlmc-tri/.zcode && cd /tmp/tlmc-tri && \
   printf "%s\n" "{ \"model\": { \"default\": \"account:zai-individual-coding-plan/GLM-5.4\$low\" } }" > .zcode/config.json && \
   zcode -p "Reply with exactly: OK" --cwd /tmp/tlmc-tri --mode yolo --json > out.json 2> err.txt; echo "exit=$?"' && \
-ssh -p 2208 root@your-server.example "python3 - <<'EOF'
+ssh -p <ssh-port> root@your-server.example "python3 - <<'EOF'
 import sqlite3, json
 c = sqlite3.connect('file:/root/.zcode/cli/db/db.sqlite?mode=ro', uri=True)
 sid, = c.execute(\"select id from session where directory='/tmp/tlmc-tri' order by time_created desc limit 1\").fetchone()
@@ -3154,7 +3154,7 @@ Set in `config.json`: `"dry_run": true`, `"max_parallel": 2`, `"triage": {"enabl
 - [ ] **Step 2: Deploy and start the services**
 
 ```bash
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && \
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && \
   .venv/bin/pip install -q -e ".[dev]" && .venv/bin/tlmc db upgrade && .venv/bin/tlmc quota && \
   mkdir -p var/logs && supervisord -c deploy/supervisord.conf && sleep 10 && \
   supervisorctl -c deploy/supervisord.conf status'
@@ -3165,7 +3165,7 @@ Expected: `tlmc quota` shows both providers; `scheduler`, `resumer`, `pr-tracker
 - [ ] **Step 3: Observe dispatch, triage and archiving**
 
 ```bash
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && .venv/bin/tlmc status && \
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && .venv/bin/tlmc status && \
   tail -n 20 var/logs/scheduler.log && ls var/logs | head -20'
 ```
 
@@ -3173,7 +3173,7 @@ Expected within a few minutes: one `triage` log, two tasks in `PROVING`, `worker
 After the first agent runs finish (hours), check:
 
 ```bash
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && .venv/bin/tlmc status && \
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && .venv/bin/tlmc status && \
   .venv/bin/tlmc ctx search "lemma" --limit 3 && \
   .venv/bin/tlmc ctx history $(.venv/bin/python -c "
 from tlmc.context import build_context
@@ -3190,7 +3190,7 @@ of a triaged problem shows `triage_score`.
 - [ ] **Step 4: Crash and pause drills**
 
 ```bash
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && \
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && \
   T=$(.venv/bin/python -c "
 from tlmc.context import build_context
 from tlmc.db.models import Task
@@ -3214,7 +3214,7 @@ approves opening a PR to `RSI-Labs/The-Last-Math-Competition`: set `"dry_run": f
 `config.json` every loop), then:
 
 ```bash
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && .venv/bin/tlmc submit <task_id> && \
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && .venv/bin/tlmc submit <task_id> && \
   sleep 120 && .venv/bin/tlmc task show <task_id> | head -5'
 ```
 
@@ -3231,7 +3231,7 @@ results, PR URL). Ask the user for the production values (`max_parallel`, `submi
 git add config.json docs/superpowers/spikes/2026-12-22-spike-results.md
 git commit -m "chore: record end-to-end results and set production configuration"
 git push
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull'
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull'
 ```
 
 ---

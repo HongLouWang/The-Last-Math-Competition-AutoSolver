@@ -24,7 +24,7 @@ def test_service_commands_are_registered():
 def test_submit_approves_and_spawns_worker(engine, tmp_path, monkeypatch):
     seed_problems(engine, ["00000000001"])
     tid = ready_task(engine, tmp_path, "00000000001")
-    settings = load_settings(repo_root() / "config.json").model_copy(update={"dry_run": False})
+    settings = load_settings(repo_root() / "config.example.json").model_copy(update={"dry_run": False})
     c = AppContext(settings, None, engine, RedisState(fakeredis.FakeRedis()), None, None)
     monkeypatch.setattr(cli, "build_context", lambda: c)
     spawned = []

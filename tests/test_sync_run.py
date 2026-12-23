@@ -39,7 +39,7 @@ class FakeGh:
 
 
 def test_run_sync_populates_problems(engine, tmp_path: Path):
-    settings = load_settings(repo_root() / "config.json")
+    settings = load_settings(repo_root() / "config.example.json")
     gh = FakeGh()
     res = run_sync(engine, settings, FakeMirror(tmp_path), gh)
     assert res.upstream_sha == "f" * 40 and res.counts.new == 2 and gh.synced

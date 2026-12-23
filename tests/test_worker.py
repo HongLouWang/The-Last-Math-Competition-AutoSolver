@@ -57,7 +57,7 @@ def setup(engine, tmp_path: Path):
     with session_scope(engine) as s:
         upsert_problems(s, [ProblemSnapshot("00000000001", "# 00000000001", "a" * 64, "open", None, [])], utcnow())
         tid = create_task(s, "00000000001").id
-    settings = load_settings(repo_root() / "config.json").model_copy(update={"dry_run": True})
+    settings = load_settings(repo_root() / "config.example.json").model_copy(update={"dry_run": True})
 
     def make(prover_steps, reviewer_steps, checks=None, gate=None, settings_obj=None):
         checks = list(checks or [CheckResult([CheckItem("lake_build", True)])])

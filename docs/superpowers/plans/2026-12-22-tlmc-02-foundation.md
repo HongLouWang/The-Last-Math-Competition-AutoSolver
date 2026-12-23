@@ -2516,7 +2516,7 @@ Container compose dir on the host: `/opt/the-last-math-competition-autoresolver/
    `docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:<tag> && docker compose up -d`
 3. Inside the container: create the venv and install the package:
    `cd /The-Last-Math-Competition-AutoResolver && python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
-4. Copy secrets (never via git): `scp -P 2208 SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json`
+4. Copy secrets (never via git): `scp -P <ssh-port> SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json`
    then `chmod 600` it inside the container.
 5. `tlmc db upgrade` then `tlmc sync`.
 ```
@@ -2537,15 +2537,15 @@ ssh root@your-server.example "cd /opt/the-last-math-competition-autoresolver && 
 
 - [ ] **Step 4: Verify tools in the container**
 
-Run: `ssh -p 2208 root@your-server.example 'gh --version | head -1; latexmk -v | head -2; lean --version; psql --version; supervisord -v; zstd -V; zcode --version; agy --version'`
+Run: `ssh -p <ssh-port> root@your-server.example 'gh --version | head -1; latexmk -v | head -2; lean --version; psql --version; supervisord -v; zstd -V; zcode --version; agy --version'`
 Expected: every command prints a version; `lean --version` matches `lean.toolchain`.
 
 - [ ] **Step 5: Install the package, copy secrets, migrate, first sync**
 
 ```bash
 git push
-scp -P 2208 SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && chmod 600 SK/sk.json && \
+scp -P <ssh-port> SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && chmod 600 SK/sk.json && \
   python3 -m venv .venv && .venv/bin/pip install -q -e ".[dev]" && .venv/bin/tlmc db upgrade && \
   .venv/bin/tlmc sync && .venv/bin/tlmc status'
 ```

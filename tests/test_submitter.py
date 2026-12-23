@@ -83,7 +83,7 @@ def bare_repos(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def settings(**submit):
-    s = load_settings(repo_root() / "config.json").model_copy(update={"dry_run": False})
+    s = load_settings(repo_root() / "config.example.json").model_copy(update={"dry_run": False})
     return s.model_copy(update={"submit": s.submit.model_copy(update=submit)}) if submit else s
 
 

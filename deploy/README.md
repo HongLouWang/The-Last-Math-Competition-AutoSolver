@@ -7,7 +7,7 @@ Container compose dir on the host: `/opt/the-last-math-competition-autoresolver/
    `docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1 && docker compose up -d`
 3. Inside the container: create the venv and install the package:
    `cd /The-Last-Math-Competition-AutoResolver && python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`
-4. Copy secrets (never via git): `scp -P 2208 SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json`
+4. Copy secrets (never via git): `scp -P <ssh-port> SK/sk.json root@your-server.example:/The-Last-Math-Competition-AutoResolver/SK/sk.json`
    then `chmod 600` it inside the container.
 5. `tlmc db upgrade` then `tlmc sync`.
 

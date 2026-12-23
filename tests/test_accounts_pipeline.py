@@ -77,7 +77,7 @@ def _seed_account(engine, ring, name: str, provider: str, roles: list[str], prio
 def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path):
     ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     rs = RedisState(fakeredis.FakeRedis())
-    raw_cfg = json.loads((repo_root() / "config.json").read_text(encoding="utf-8"))
+    raw_cfg = json.loads((repo_root() / "config.example.json").read_text(encoding="utf-8"))
     raw_cfg["dry_run"] = True
     raw_cfg["triage"]["enabled"] = False
     raw_cfg["prover"] = {"cli": "codex", "model": "gpt-5.4", "effort": "high", "timeout_hours": 1}
@@ -169,7 +169,7 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
 def test_reviewer_rate_limit_immediate_failover(engine, tmp_path: Path):
     ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     rs = RedisState(fakeredis.FakeRedis())
-    raw_cfg = json.loads((repo_root() / "config.json").read_text(encoding="utf-8"))
+    raw_cfg = json.loads((repo_root() / "config.example.json").read_text(encoding="utf-8"))
     raw_cfg["dry_run"] = True
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(json.dumps(raw_cfg), encoding="utf-8")

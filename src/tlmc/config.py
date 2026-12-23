@@ -4,15 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-
-#: Redis logical database used by TLMC (keeps ``tlmc:*`` keys away from other apps on DB 0).
-TLMC_REDIS_DB = 5
-
 
 def repo_root() -> Path:
     """Return the repository root (override with TLMC_ROOT)."""
@@ -185,19 +180,11 @@ class Secrets(BaseModel):
 
 
 def _normalize_secrets(raw: dict[str, Any]) -> dict[str, Any]:
-    """Map the shared SK/sk.json layout onto :class:`Secrets` fields.
+    """Map the documented ``SK/sk.json`` layout onto :class:`Secrets` fields.
 
-    Explicit keys (``pg_url`` ...) win; otherwise values are derived from the personal
-    credentials file layout (``rsi_the_last_math_competition_postgres``,
-    ``personal_assistant_redis``, ``ZAI_API_KEY``).
+    ``ZAI_API_KEY`` is accepted as an alias of ``zai_oauth_token``; explicit keys win.
     """
     out = dict(raw)
-    pg = raw.get("rsi_the_last_math_competition_postgres")
-    if "pg_url" not in out and isinstance(pg, dict) and pg.get("host_url"):
-        out["pg_url"] = pg["host_url"]
-    redis = raw.get("personal_assistant_redis")
-    if "redis_url" not in out and isinstance(redis, dict) and redis.get("host_url"):
-        out["redis_url"] = re.sub(r"/\d+$", "", redis["host_url"]) + f"/{TLMC_REDIS_DB}"
     if "zai_oauth_token" not in out and raw.get("ZAI_API_KEY"):
         out["zai_oauth_token"] = raw["ZAI_API_KEY"]
     return out
@@ -205,9 +192,13 @@ def _normalize_secrets(raw: dict[str, Any]) -> dict[str, Any]:
 
 def load_settings(path: Path | None = None) -> Settings:
     p = path or repo_root() / "config.json"
+    if not p.is_file():
+        raise FileNotFoundError(f"{p} not found; copy config.example.json to config.json and edit it")
     return Settings.model_validate(json.loads(p.read_text(encoding="utf-8")))
 
 
 def load_secrets(path: Path | None = None) -> Secrets:
     p = path or repo_root() / "SK" / "sk.json"
+    if not p.is_file():
+        raise FileNotFoundError(f"{p} not found; copy SK/sk.json.example to SK/sk.json and fill it in")
     return Secrets.model_validate(_normalize_secrets(json.loads(p.read_text(encoding="utf-8"))))

@@ -58,7 +58,7 @@ def test_account_manager_recovers_cooldown_refreshes_tokens_and_isolates_revoked
     now = datetime(2026, 12, 23, 3, 0, tzinfo=UTC)
     ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     rs = RedisState(fakeredis.FakeRedis())
-    settings = load_settings(repo_root() / "config.json")
+    settings = load_settings(repo_root() / "config.example.json")
     adapters = {
         "codex": ScriptedAdapter("codex", mode="refresh"),
         "agy": ScriptedAdapter("agy", mode="revoked"),

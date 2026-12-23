@@ -1181,7 +1181,7 @@ Expected: 3 passed.
 
 - [ ] **Step 5: Build the real template in the container**
 
-Run: `ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && .venv/bin/python -c "from tlmc.config import load_settings; from tlmc.lean_template import ensure_template; print(ensure_template(load_settings().lean))"'`
+Run: `ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && .venv/bin/python -c "from tlmc.config import load_settings; from tlmc.lean_template import ensure_template; print(ensure_template(load_settings().lean))"'`
 Expected: prints `/The-Last-Math-Competition-AutoResolver/var/lean-template` after `lake build` finishes (Mathlib cache download, minutes).
 
 - [ ] **Step 6: Commit**
@@ -2679,7 +2679,7 @@ Set `"dry_run": true` in `config.json`, commit, push, then pick an open, triage-
 with a short statement:
 
 ```bash
-ssh -p 2208 root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && \
+ssh -p <ssh-port> root@your-server.example 'cd /The-Last-Math-Competition-AutoResolver && git pull && \
   .venv/bin/tlmc quota && \
   PID=$(.venv/bin/python -c "
 from tlmc.context import build_context

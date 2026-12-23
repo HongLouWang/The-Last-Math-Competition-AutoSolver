@@ -14,7 +14,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def ctx(engine, monkeypatch):
-    c = AppContext(load_settings(repo_root() / "config.json"), None, engine,
+    c = AppContext(load_settings(repo_root() / "config.example.json"), None, engine,
                    RedisState(fakeredis.FakeRedis()), None, None)
     monkeypatch.setattr(cli, "build_context", lambda: c)
     with session_scope(engine) as s:

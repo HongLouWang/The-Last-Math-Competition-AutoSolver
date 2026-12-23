@@ -56,7 +56,7 @@ def test_search_show_history_files(engine):
 
 def test_ctx_cli(engine, monkeypatch):
     tid, rid = seed(engine)
-    c = AppContext(load_settings(repo_root() / "config.json"), None, engine, RedisState(fakeredis.FakeRedis()),
+    c = AppContext(load_settings(repo_root() / "config.example.json"), None, engine, RedisState(fakeredis.FakeRedis()),
                    None, None)
     monkeypatch.setattr(cli, "build_context", lambda: c)
     r = CliRunner()

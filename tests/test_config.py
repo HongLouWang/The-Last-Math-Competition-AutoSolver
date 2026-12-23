@@ -8,7 +8,7 @@ from tlmc.config import load_secrets, load_settings, repo_root
 
 
 def test_repo_config_json_loads_with_spec_defaults():
-    s = load_settings(repo_root() / "config.json")
+    s = load_settings(repo_root() / "config.example.json")
     assert 1 <= s.max_parallel <= 8
     assert s.review.max_rounds == 30
     assert s.prover.timeout_hours == 48
@@ -22,7 +22,7 @@ def test_repo_config_json_loads_with_spec_defaults():
 
 
 def test_unknown_key_is_rejected(tmp_path: Path):
-    data = json.loads((repo_root() / "config.json").read_text())
+    data = json.loads((repo_root() / "config.example.json").read_text())
     data["max_paralel"] = 3
     p = tmp_path / "config.json"
     p.write_text(json.dumps(data))
@@ -31,11 +31,11 @@ def test_unknown_key_is_rejected(tmp_path: Path):
 
 
 def test_per_role_quota_thresholds_default_and_override(tmp_path: Path):
-    base = load_settings(repo_root() / "config.json")
+    base = load_settings(repo_root() / "config.example.json")
     for role in (None, "triage", "prover", "reviewer"):
         assert base.quota.thresholds_for(role) == (0.05, 0.10)
 
-    data = json.loads((repo_root() / "config.json").read_text())
+    data = json.loads((repo_root() / "config.example.json").read_text())
     data["quota"]["triage"] = {"weekly_min": 0.20, "five_hour_min": 0.25}
     data["quota"]["prover"] = {"weekly_min": 0.08}
     data["quota"]["reviewer"] = {"five_hour_min": 0.15}
@@ -66,23 +66,37 @@ def test_secrets_are_masked(tmp_path: Path):
     assert sec.zai_oauth_token is None
 
 
-def test_secrets_derived_from_shared_layout(tmp_path: Path):
+def test_zai_api_key_is_an_alias_of_zai_oauth_token(tmp_path: Path):
     p = tmp_path / "sk.json"
     p.write_text(json.dumps({
-        "rsi_the_last_math_competition_postgres": {"host_url": "postgresql://u:pw@h:5433/db"},
-        "personal_assistant_redis": {"host_url": "redis://:pw@127.0.0.1:6384/0"},
+        "pg_url": "postgresql://u:pw@h:5432/db",
+        "redis_url": "redis://:pw@127.0.0.1:6379/5",
         "ZAI_API_KEY": "zkey",
     }))
     sec = load_secrets(p)
-    assert sec.pg_url.get_secret_value() == "postgresql://u:pw@h:5433/db"
-    assert sec.redis_url.get_secret_value() == "redis://:pw@127.0.0.1:6384/5"
+    assert sec.pg_url.get_secret_value() == "postgresql://u:pw@h:5432/db"
+    assert sec.redis_url.get_secret_value() == "redis://:pw@127.0.0.1:6379/5"
     assert sec.zai_oauth_token.get_secret_value() == "zkey"
     assert sec.github_token is None
     assert "pw" not in repr(sec)
 
 
+def test_legacy_personal_layout_is_not_special_cased(tmp_path: Path):
+    p = tmp_path / "sk.json"
+    p.write_text(json.dumps({"rsi_the_last_math_competition_postgres": {"host_url": "postgresql://u:pw@h/db"}}))
+    with pytest.raises(ValidationError):
+        load_secrets(p)
+
+
+def test_missing_config_and_secrets_give_actionable_errors(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="config.example.json"):
+        load_settings(tmp_path / "config.json")
+    with pytest.raises(FileNotFoundError, match="sk.json.example"):
+        load_secrets(tmp_path / "sk.json")
+
+
 def test_multi_provider_fallback_chains_and_accounts_defaults(tmp_path: Path):
-    data = json.loads((repo_root() / "config.json").read_text(encoding="utf-8"))
+    data = json.loads((repo_root() / "config.example.json").read_text(encoding="utf-8"))
     data["prover"]["fallbacks"] = [{"cli": "codex", "model": "gpt-5.4", "effort": "high"}]
     data["reviewer"]["fallbacks"] = [{"cli": "codex", "model": "gpt-5.4", "effort": "high"}]
     data["accounts"] = {"selection_policy": "most_headroom", "refresh_interval_seconds": 180}

@@ -55,7 +55,7 @@ def test_run_checks_all_green(tmp_path: Path):
             out = "'TLMC.main' depends on axioms: [propext]"
         return CmdResult(args, 0, out, "", False, False, utcnow(), utcnow())
 
-    s = load_settings(repo_root() / "config.json")
+    s = load_settings(repo_root() / "config.example.json")
     res = run_checks(ws, "TLMC.main", s, RedisState(fakeredis.FakeRedis()), runner=fake_run)
     assert res.ok, res.feedback()
     assert [i.name for i in res.items] == ["forbidden_tokens", "lake_build", "axioms", "latex", "layout", "scripts"]
@@ -70,6 +70,6 @@ def test_run_checks_reports_bad_axiom(tmp_path: Path):
         out = "'m' depends on axioms: [propext, sorryAx]" if args[:3] == ["lake", "env", "lean"] else ""
         return CmdResult(args, 0, out, "", False, False, utcnow(), utcnow())
 
-    s = load_settings(repo_root() / "config.json")
+    s = load_settings(repo_root() / "config.example.json")
     res = run_checks(ws, "m", s, RedisState(fakeredis.FakeRedis()), runner=fake_run)
     assert not res.ok and "sorryAx" in res.feedback()

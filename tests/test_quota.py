@@ -92,7 +92,7 @@ class CountingProbe:
 
 def test_gate_caches_and_blocks():
     probe = CountingProbe()
-    settings = load_settings(repo_root() / "config.json")
+    settings = load_settings(repo_root() / "config.example.json")
     gate = QuotaGate({"gemini": probe}, lambda: settings, RedisState(fakeredis.FakeRedis()), engine=None)
     st1 = gate.check("gemini")
     st2 = gate.check("gemini")
@@ -113,7 +113,7 @@ def test_gate_per_role_thresholds_share_provider_cache():
             self.calls += 1
             return [QuotaReading("glm", "weekly", 0.12, None), QuotaReading("glm", "5h", 0.18, None)]
 
-    base = load_settings(repo_root() / "config.json")
+    base = load_settings(repo_root() / "config.example.json")
     quota_cfg = base.quota.model_copy(update={
         "triage": base.quota.triage.model_copy(update={"weekly_min": 0.20, "five_hour_min": 0.25}),
         "prover": base.quota.prover.model_copy(update={"weekly_min": 0.05, "five_hour_min": 0.10}),

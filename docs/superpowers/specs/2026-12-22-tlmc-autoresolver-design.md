@@ -179,7 +179,7 @@ stateDiagram-v2
 ### 6.1 Sync (before every task; again before opening a PR if `submit.recheck_upstream`)
 
 1. Dedicated clone at `var/mirror` (remotes: `origin` = fork, `upstream` = RSI-Labs);
-   independent of the user's submodule working tree. `git fetch upstream`.
+   independent of any local checkout of the upstream repo. `git fetch upstream`.
 2. Parse `metadata.csv` → `upstream_status`, `first_solver`.
 3. Parse `conjectures/*.md` → `statement_md`, `statement_sha256`; new IDs are inserted; a
    changed hash emits a `statement_changed` event.
@@ -304,8 +304,8 @@ Any failure sends the task back to `PROVING` (round + 1) with the log excerpt.
    disclosure that it was written by GLM-5.4 via ZCode and reviewed by Gemini Carbon).
 7. Insert `submissions` row; problem → `submitted`; task → `SUBMITTED`.
 
-The user's submodule pointer in this repository is **not** moved per problem; it is only
-updated when deliberately syncing upstream.
+The mirror is the only upstream checkout the pipeline touches; nothing in this repository
+tracks the upstream repo.
 
 ### 6.8 Unprovable
 

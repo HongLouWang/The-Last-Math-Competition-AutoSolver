@@ -54,7 +54,7 @@ class FakeAdapter:
 def test_account_pool_acquire_rate_limit_cooldown_and_pinned_behavior(engine, tmp_path: Path):
     ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     rs = RedisState(fakeredis.FakeRedis())
-    settings = load_settings(repo_root() / "config.json")
+    settings = load_settings(repo_root() / "config.example.json")
     adapters = {"zcode": FakeAdapter("zcode"), "codex": FakeAdapter("codex")}
     pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sandboxes")
 
