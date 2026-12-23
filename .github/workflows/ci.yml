@@ -151,7 +151,7 @@ jobs:
           TLMC_IMAGE: tlmc-ci:latest
         run: |
           docker compose up -d postgres redis
-          docker compose run --rm --no-build app tlmc db upgrade
-          docker compose run --rm --no-build app tlmc doctor --offline --require-toolchain
-          docker compose run --rm --no-build app tlmc demo --real-toolchain --clean
+          docker compose run --rm app tlmc db upgrade
+          docker compose run --rm app tlmc doctor --offline --require-toolchain
+          docker compose run --rm app tlmc demo --real-toolchain --clean
           docker compose down -v

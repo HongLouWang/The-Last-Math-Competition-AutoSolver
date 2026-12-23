@@ -83,7 +83,9 @@ def bare_repos(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def settings(**submit):
-    s = load_settings(repo_root() / "config.example.json").model_copy(update={"dry_run": False})
+    s = load_settings(repo_root() / "config.example.json").model_copy(
+        update={"dry_run": False, "github_id": "example-user", "fork_repo": "example-user/The-Last-Math-Competition"}
+    )
     return s.model_copy(update={"submit": s.submit.model_copy(update=submit)}) if submit else s
 
 
@@ -101,13 +103,13 @@ def test_submit_pushes_branch_and_records_pr(engine, tmp_path: Path):
     gh = FakeGh()
     assert make_submitter(engine, mirror, gh).submit(tid) == TaskState.SUBMITTED
     files = _git(tmp_path, "--git-dir", str(fork), "ls-tree", "-r", "--name-only", f"submission-{PID}").split()
-    base = f"solutions/{PID}/HongLouWang_submission_20261222010203"
+    base = f"solutions/{PID}/example-user_submission_20261222010203"
     assert f"{base}/lean/Main.lean" in files and f"{base}/report.pdf" in files
     assert not any(".lake" in f or f.endswith("report.aux") or f.endswith("result.json") for f in files)
     msg = _git(tmp_path, "--git-dir", str(fork), "log", "-1", "--format=%s", f"submission-{PID}").strip()
     assert msg == f"Add submission for conjecture {PID} (disproof)"
     pr = gh.created[0]
-    assert (pr["head"], pr["base"]) == (f"HongLouWang:submission-{PID}", "main")
+    assert (pr["head"], pr["base"]) == (f"example-user:submission-{PID}", "main")
     assert pr["title"] == f"Disproof of conjecture {PID}"
     assert f"TLMC.P{PID}.main" in pr["body"] and "propext" in pr["body"] and base in pr["body"]
     with session_scope(engine) as s:
@@ -124,7 +126,7 @@ def test_submit_reuses_existing_own_pr(engine, tmp_path: Path):
     seed_problems(engine, [PID])
     tid = ready_task(engine, make_workspace(tmp_path, PID), PID)
     gh = FakeGh(open_prs=[{"number": 7, "url": "u7", "headRefName": f"submission-{PID}",
-                           "author": {"login": "HongLouWang"}}])
+                           "author": {"login": "example-user"}}])
     assert make_submitter(engine, mirror, gh).submit(tid) == TaskState.SUBMITTED
     assert gh.created == []
     with session_scope(engine) as s:
