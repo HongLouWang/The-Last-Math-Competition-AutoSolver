@@ -239,3 +239,7 @@ __marimo__/
 .video_agent/
 /The-Last-Math-Competition/
 AGENTS.local.md
+
+# Local Docker Compose overrides (agent CLI mounts, local credentials)
+compose.override.yaml
+docker-compose.override.yml
