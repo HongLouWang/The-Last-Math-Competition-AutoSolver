@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
+
 import typer
 from sqlalchemy import func, select
 
@@ -116,8 +119,14 @@ def sync() -> None:
                f"statement_changed={res.counts.statement_changed} foreign_pr={res.counts.foreign_pr}")
 
 
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt is not None else None
+
+
 @app.command("status")
-def status() -> None:
+def status(
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
     """Show problem/task counts and the effective pause."""
     c = build_context()
     settings = c.settings
@@ -128,7 +137,27 @@ def status() -> None:
             select(Task.id, Task.problem_id, Task.state, Task.round, Task.pause_reason)
             .where(Task.finished_at.is_(None)).order_by(Task.created_at)
         ).all()
-    typer.echo(f"effective pause: {effective_pause(settings.pause, c.redis_state.get_pause())}")
+    eff_pause = effective_pause(settings.pause, c.redis_state.get_pause())
+    if as_json:
+        payload = {
+            "effective_pause": str(eff_pause),
+            "problems": {k: v for k, v in sorted(local)},
+            "tasks": {k: v for k, v in sorted(tasks)},
+            "running": [
+                {
+                    "id": str(tid),
+                    "problem_id": pid,
+                    "state": state,
+                    "round": rnd,
+                    "pause_reason": reason,
+                    "alive": c.redis_state.is_alive(str(tid)),
+                }
+                for tid, pid, state, rnd, reason in running
+            ],
+        }
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    typer.echo(f"effective pause: {eff_pause}")
     typer.echo("problems: " + ", ".join(f"{k}={v}" for k, v in sorted(local)))
     typer.echo("tasks: " + ", ".join(f"{k}={v}" for k, v in sorted(tasks)))
     for tid, pid, state, rnd, reason in running:
@@ -136,12 +165,28 @@ def status() -> None:
 
 
 @problem_app.command("show")
-def problem_show(problem_id: str) -> None:
+def problem_show(
+    problem_id: str,
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
     c = build_context()
     with session_scope(c.engine) as s:
         p = s.get(Problem, problem_id)
         if p is None:
             raise typer.Exit(code=1)
+        if as_json:
+            payload = {
+                "id": p.id,
+                "upstream_status": p.upstream_status,
+                "local_status": p.local_status,
+                "unprovable_category": p.unprovable_category,
+                "unprovable_report_path": p.unprovable_report_path,
+                "triage_score": p.triage_score,
+                "foreign_open_prs": list(p.foreign_open_prs or []),
+                "statement_md": p.statement_md,
+            }
+            typer.echo(json.dumps(payload, indent=2))
+            return
         typer.echo(f"id: {p.id}\nupstream: {p.upstream_status}\nlocal: {p.local_status}\n"
                    f"unprovable: {p.unprovable_category or '-'}\nreport: {p.unprovable_report_path or '-'}\n"
                    f"triage_score: {p.triage_score}\nforeign_open_prs: {p.foreign_open_prs}\n\n{p.statement_md}")
@@ -228,23 +273,79 @@ def worker(task_id: str) -> None:
 
 
 @task_app.command("show")
-def task_show(task_id: str) -> None:
+def task_show(
+    task_id: str,
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
     import uuid
 
     from tlmc.db.models import Event, Round
 
     c = build_context()
+    try:
+        tid = uuid.UUID(task_id)
+    except ValueError:
+        raise typer.Exit(code=1) from None
     with session_scope(c.engine) as s:
-        t = s.get(Task, uuid.UUID(task_id))
+        t = s.get(Task, tid)
         if t is None:
             raise typer.Exit(code=1)
+        rounds = list(s.scalars(select(Round).where(Round.task_id == t.id).order_by(Round.n)))
+        events = list(s.scalars(select(Event).where(Event.task_id == t.id).order_by(Event.id)))
+        if as_json:
+            payload = {
+                "id": str(t.id),
+                "problem_id": t.problem_id,
+                "state": t.state,
+                "resume_stage": t.resume_stage,
+                "round": t.round,
+                "outcome": t.outcome,
+                "alive": c.redis_state.is_alive(str(t.id)),
+                "pid": t.pid,
+                "crash_count": t.crash_count,
+                "submit_approved": t.submit_approved,
+                "zcode_session_id": t.zcode_session_id,
+                "prover_provider": t.prover_provider,
+                "prover_model": t.prover_model,
+                "prover_session_id": t.prover_session_id,
+                "workspace_path": t.workspace_path,
+                "pause_reason": t.pause_reason,
+                "resume_after": _iso(t.resume_after),
+                "created_at": _iso(t.created_at),
+                "updated_at": _iso(t.updated_at),
+                "finished_at": _iso(t.finished_at),
+                "rounds": [
+                    {
+                        "n": r.n,
+                        "status": r.status,
+                        "check_ok": (r.check_result or {}).get("ok"),
+                        "check_result": r.check_result,
+                        "review_verdict": r.review_verdict,
+                        "review_report_path": r.review_report_path,
+                        "started_at": _iso(r.started_at),
+                        "finished_at": _iso(r.finished_at),
+                    }
+                    for r in rounds
+                ],
+                "events": [
+                    {
+                        "id": e.id,
+                        "ts": _iso(e.ts),
+                        "type": e.type,
+                        "payload": e.payload,
+                    }
+                    for e in events
+                ],
+            }
+            typer.echo(json.dumps(payload, indent=2))
+            return
         typer.echo(f"task {t.id}\nproblem {t.problem_id}\nstate {t.state} (resume {t.resume_stage})\n"
                    f"round {t.round}\noutcome {t.outcome}\nzcode session {t.zcode_session_id}\n"
                    f"workspace {t.workspace_path}\npause {t.pause_reason} until {t.resume_after}")
-        for r in s.scalars(select(Round).where(Round.task_id == t.id).order_by(Round.n)):
+        for r in rounds:
             typer.echo(f"  round {r.n}: {r.status} check_ok={(r.check_result or {}).get('ok')} "
                        f"review={r.review_report_path}")
-        for e in s.scalars(select(Event).where(Event.task_id == t.id).order_by(Event.id)):
+        for e in events:
             typer.echo(f"  {e.ts:%Y-%m-%d %H:%M:%S} {e.type} {e.payload}")
 
 
