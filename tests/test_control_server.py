@@ -121,7 +121,7 @@ def test_stale_and_replay_protection():
 
         # Replay same nonce twice
         ts_ms = int(now[0] * 1000)
-        for idx, rid in enumerate(("r1", "r2")):
+        for rid in ("r1", "r2"):
             sig = P.sign_request(KEY, id=rid, action="echo", ts=ts_ms, nonce="same-nonce", actor="s", body="{}")
             r.xadd(STREAM_KEY, {"v": "1", "id": rid, "action": "echo", "ts": str(ts_ms), "nonce": "same-nonce", "actor": "s", "body": "{}", "sig": sig})
         rep1 = r.blpop(REPLY_PREFIX + "r1", timeout=2)
