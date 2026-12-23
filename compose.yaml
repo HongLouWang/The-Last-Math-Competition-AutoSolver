@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${TLMC_PG_USER:-tlmc}
+      POSTGRES_PASSWORD: ${TLMC_PG_PASSWORD:-tlmc}
+      POSTGRES_DB: ${TLMC_PG_DB:-tlmc}
+    ports:
+      - "127.0.0.1:${TLMC_PG_PORT:-5432}:5432"
+    volumes:
+      - tlmc_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TLMC_PG_USER:-tlmc} -d ${TLMC_PG_DB:-tlmc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - tlmc_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        LEAN_TOOLCHAIN: ${LEAN_TOOLCHAIN:-leanprover/lean4:v4.37.1}
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TLMC_ROOT: /app
+      TLMC_VAR_DIR: /app/var
+      TLMC_PG_URL: ${TLMC_PG_URL:-postgresql://tlmc:tlmc@postgres:5432/tlmc}
+      TLMC_REDIS_URL: ${TLMC_REDIS_URL:-redis://redis:6379/0}
+      TLMC_GITHUB_TOKEN: ${TLMC_GITHUB_TOKEN:-}
+      TLMC_ZAI_OAUTH_TOKEN: ${TLMC_ZAI_OAUTH_TOKEN:-}
+      TLMC_ACCOUNT_MASTER_KEY: ${TLMC_ACCOUNT_MASTER_KEY:-}
+      TLMC_AUTO_MIGRATE: ${TLMC_AUTO_MIGRATE:-1}
+      TLMC_AUTOSTART: ${TLMC_AUTOSTART:-0}
+    volumes:
+      - ./var:/app/var
+
+volumes:
+  tlmc_pgdata:
+  tlmc_redisdata:
