@@ -179,6 +179,28 @@ class Secrets(BaseModel):
     account_master_keys: dict[str, SecretStr] = Field(default_factory=dict)
 
 
+_ENV_SECRET_MAP: tuple[tuple[str, str], ...] = (
+    ("TLMC_PG_URL", "pg_url"),
+    ("TLMC_REDIS_URL", "redis_url"),
+    ("TLMC_GITHUB_TOKEN", "github_token"),
+    ("TLMC_ZAI_OAUTH_TOKEN", "zai_oauth_token"),
+    ("TLMC_ACCOUNT_MASTER_KEY", "account_master_key"),
+)
+
+
+def _env_secrets() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for env_key, field_name in _ENV_SECRET_MAP:
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            out[field_name] = val
+    if "zai_oauth_token" not in out:
+        zai = os.environ.get("ZAI_API_KEY", "").strip()
+        if zai:
+            out["zai_oauth_token"] = zai
+    return out
+
+
 def _normalize_secrets(raw: dict[str, Any]) -> dict[str, Any]:
     """Map the documented ``SK/sk.json`` layout onto :class:`Secrets` fields.
 
@@ -190,15 +212,36 @@ def _normalize_secrets(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def settings_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    env = os.environ.get("TLMC_CONFIG", "").strip()
+    return Path(env) if env else repo_root() / "config.json"
+
+
+def secrets_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    env = os.environ.get("TLMC_SECRETS", "").strip()
+    return Path(env) if env else repo_root() / "SK" / "sk.json"
+
+
 def load_settings(path: Path | None = None) -> Settings:
-    p = path or repo_root() / "config.json"
+    p = settings_path(path)
     if not p.is_file():
         raise FileNotFoundError(f"{p} not found; copy config.example.json to config.json and edit it")
     return Settings.model_validate(json.loads(p.read_text(encoding="utf-8")))
 
 
 def load_secrets(path: Path | None = None) -> Secrets:
-    p = path or repo_root() / "SK" / "sk.json"
-    if not p.is_file():
-        raise FileNotFoundError(f"{p} not found; copy SK/sk.json.example to SK/sk.json and fill it in")
-    return Secrets.model_validate(_normalize_secrets(json.loads(p.read_text(encoding="utf-8"))))
+    p = secrets_path(path)
+    env_vals = _env_secrets() if path is None else {}
+    if p.is_file():
+        merged = _normalize_secrets(json.loads(p.read_text(encoding="utf-8")))
+        merged.update(env_vals)
+        return Secrets.model_validate(merged)
+    if path is None and not os.environ.get("TLMC_SECRETS", "").strip() and env_vals:
+        return Secrets.model_validate(env_vals)
+    raise FileNotFoundError(
+        f"{p} not found; copy SK/sk.json.example to SK/sk.json or set TLMC_PG_URL and TLMC_REDIS_URL"
+    )

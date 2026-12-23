@@ -10,6 +10,8 @@ from tlmc.config import load_secrets, load_settings, repo_root
 def test_repo_config_json_loads_with_spec_defaults():
     s = load_settings(repo_root() / "config.example.json")
     assert 1 <= s.max_parallel <= 8
+    assert s.dry_run is True
+    assert s.submit.mode == "manual"
     assert s.review.max_rounds == 30
     assert s.prover.timeout_hours == 48
     assert s.reviewer.timeout_hours == 6
@@ -109,3 +111,49 @@ def test_multi_provider_fallback_chains_and_accounts_defaults(tmp_path: Path):
     assert s.accounts.refresh_interval_seconds == 180
     p_chain = s.prover.chain()
     assert [(x.cli, x.model) for x in p_chain] == [("zcode", s.prover.model), ("codex", "gpt-5.4")]
+
+
+def test_secrets_load_purely_from_env_without_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
+    monkeypatch.setenv("TLMC_PG_URL", "postgresql://env_u:env_p@db:5432/tlmc")
+    monkeypatch.setenv("TLMC_REDIS_URL", "redis://redis:6379/0")
+    monkeypatch.setenv("TLMC_GITHUB_TOKEN", "ghp_env")
+    monkeypatch.setenv("TLMC_ZAI_OAUTH_TOKEN", "zai_env")
+    monkeypatch.setenv("TLMC_ACCOUNT_MASTER_KEY", "master_env")
+
+    sec = load_secrets()
+    assert sec.pg_url.get_secret_value() == "postgresql://env_u:env_p@db:5432/tlmc"
+    assert sec.redis_url.get_secret_value() == "redis://redis:6379/0"
+    assert sec.github_token.get_secret_value() == "ghp_env"
+    assert sec.zai_oauth_token.get_secret_value() == "zai_env"
+    assert sec.account_master_key.get_secret_value() == "master_env"
+
+
+def test_env_overrides_sk_json_and_config_and_var_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from tlmc.paths import var_dir
+
+    cfg_data = json.loads((repo_root() / "config.example.json").read_text(encoding="utf-8"))
+    cfg_data["max_parallel"] = 2
+    cfg_path = tmp_path / "custom-config.json"
+    cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+
+    sk_path = tmp_path / "custom-sk.json"
+    sk_path.write_text(json.dumps({
+        "pg_url": "postgresql://file:pw@h:5432/db",
+        "redis_url": "redis://file:6379/5",
+        "github_token": "ghp_file",
+    }), encoding="utf-8")
+
+    monkeypatch.setenv("TLMC_CONFIG", str(cfg_path))
+    monkeypatch.setenv("TLMC_SECRETS", str(sk_path))
+    monkeypatch.setenv("TLMC_PG_URL", "postgresql://override:pw@h:5432/db")
+    monkeypatch.setenv("ZAI_API_KEY", "zai_from_env")
+    monkeypatch.setenv("TLMC_VAR_DIR", str(tmp_path / "runtime-var"))
+
+    assert load_settings().max_parallel == 2
+    sec = load_secrets()
+    assert sec.pg_url.get_secret_value() == "postgresql://override:pw@h:5432/db"
+    assert sec.redis_url.get_secret_value() == "redis://file:6379/5"
+    assert sec.github_token.get_secret_value() == "ghp_file"
+    assert sec.zai_oauth_token.get_secret_value() == "zai_from_env"
+    assert var_dir() == tmp_path / "runtime-var"

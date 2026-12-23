@@ -1,12 +1,14 @@
 """Canonical runtime paths. Everything mutable lives under var/ (git-ignored)."""
 
+import os
 from pathlib import Path
 
 from tlmc.config import repo_root
 
 
 def var_dir() -> Path:
-    return repo_root() / "var"
+    env = os.environ.get("TLMC_VAR_DIR", "").strip()
+    return Path(env) if env else repo_root() / "var"
 
 
 def mirror_dir() -> Path:
