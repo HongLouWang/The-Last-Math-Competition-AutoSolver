@@ -15,9 +15,10 @@ def test_service_commands_are_registered():
     r = CliRunner()
     out = r.invoke(cli.app, ["run", "--help"])
     assert out.exit_code == 0
-    for name in ("scheduler", "resumer", "pr-tracker", "archiver"):
+    for name in ("scheduler", "resumer", "pr-tracker", "pr-rework", "archiver"):
         assert name in out.stdout
     assert "submit" in r.invoke(cli.app, ["--help"]).stdout
+    assert "rework" in r.invoke(cli.app, ["--help"]).stdout
 
 
 @pytest.mark.integration

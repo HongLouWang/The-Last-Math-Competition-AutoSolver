@@ -19,9 +19,11 @@ app = typer.Typer(no_args_is_help=True, help="TLMC AutoResolver")
 db_app = typer.Typer(help="Database commands")
 problem_app = typer.Typer(help="Problem commands")
 task_app = typer.Typer(help="Task commands")
+rework_app = typer.Typer(help="PR rework commands")
 app.add_typer(db_app, name="db")
 app.add_typer(problem_app, name="problem")
 app.add_typer(task_app, name="task")
+app.add_typer(rework_app, name="rework")
 
 
 @app.command("init")
@@ -540,6 +542,54 @@ def run_pr_tracker_cmd() -> None:
     pool = build_account_pool(ctx)
     run_loop("pr-tracker", lambda: poll_once(ctx.engine, ctx.gh, load_settings().upstream_repo, account_pool=pool),
              lambda: load_settings().pr_tracker.poll_minutes * 60, stop)
+
+
+@run_app.command("pr-rework")
+def run_pr_rework_cmd() -> None:
+    from tlmc.rework.service import build_service, run_pr_rework
+    from tlmc.services.runtime import build_spawner
+
+    ctx, stop = _service_setup()
+    run_pr_rework(build_service(ctx, build_spawner()), stop)
+
+
+@rework_app.command("unlock")
+def rework_unlock(
+    problem_id: str,
+    limit: int | None = typer.Option(None, "--limit", help="Explicit new max_submissions limit for this problem"),
+) -> None:
+    """Unlock a resubmit_exhausted problem for further rework attempts."""
+    from tlmc.rework.repo import unlock
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        try:
+            new_limit = unlock(s, problem_id, new_limit=limit)
+        except ValueError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=1) from exc
+    typer.echo(f"problem {problem_id} unlocked (limit={new_limit})")
+
+
+@rework_app.command("status")
+def rework_status(
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
+    """Summarize tracked PR rejections by status."""
+    from sqlalchemy import func
+
+    from tlmc.db.models import Rejection
+
+    ctx = build_context()
+    with session_scope(ctx.engine) as s:
+        counts = dict(s.execute(select(Rejection.status, func.count()).group_by(Rejection.status)).all())
+    if as_json:
+        typer.echo(json.dumps({"rejections": counts}, indent=2))
+        return
+    if not counts:
+        typer.echo("no rejections recorded")
+        return
+    typer.echo("rejections: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
 
 @run_app.command("account-manager")
