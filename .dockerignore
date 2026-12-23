@@ -15,5 +15,6 @@ config.json
 AGENTS.local.md
 The-Last-Math-Competition/
 The-Last-Math-Competition-AutoResolver-Dashboard-Server/
+The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend/
 captures/
 out/
