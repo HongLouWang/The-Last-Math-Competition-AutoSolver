@@ -5,8 +5,8 @@ This repository contains `tlmc`, an unofficial pipeline that attempts conjecture
 a prover writes a Lean 4 proof and a LaTeX report, deterministic checks and an independent AI
 reviewer audit it, and (only when explicitly enabled) a pull request is opened upstream.
 
-Design documents: `docs/superpowers/specs/`. Operations notes for the multi-account manager:
-`docs/account-manager-usage.md`.
+Design documents: `docs/design/`. Operations & multi-account guide: `docs/operations.md`.
+Threat model & safety boundaries: `docs/threat-model.md`.
 
 ## Conventions
 
@@ -25,15 +25,15 @@ Design documents: `docs/superpowers/specs/`. Operations notes for the multi-acco
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-cp config.example.json config.json            # edit github_id / fork_repo
-mkdir -p SK && cp SK/sk.json.example SK/sk.json && chmod 600 SK/sk.json
+.venv/bin/tlmc init --github-id your-github-id
+.venv/bin/tlmc doctor --offline
 .venv/bin/pytest                               # unit tests (no PostgreSQL, no network)
 TLMC_TEST_PG_URL=postgresql://... .venv/bin/pytest -m integration
 ```
 
 ## Process layout
 
-Services run under supervisord (`deploy/supervisord.conf`, logs in `var/logs/`):
+Services run under supervisord (`docker/supervisord.conf`, symlinked at `deploy/supervisord.conf`, logs in `var/logs/`):
 
 | Process | Entry point | Role |
 |---|---|---|
@@ -47,7 +47,8 @@ Services run under supervisord (`deploy/supervisord.conf`, logs in `var/logs/`):
 
 Useful commands: `tlmc status`, `tlmc quota`, `tlmc pause drain|stop|none`, `tlmc task show <task>`,
 `tlmc problem show|reset <id>`, `tlmc submit <task>` (approve a submission when `submit.mode = "manual"`),
-`supervisorctl -c deploy/supervisord.conf status|restart tlmc:*` (restarting services does not kill running workers).
+`tlmc init`, `tlmc doctor`, `tlmc demo`,
+`supervisorctl -c docker/supervisord.conf status|restart tlmc:*` (restarting services does not kill running workers).
 
 ## Data locations
 
@@ -84,6 +85,6 @@ Pools ZCode (`zcode`), Antigravity (`agy`), Codex (`codex`) and GitHub (`github`
 credential encryption (master key in `SK/sk.json` → `account_master_key` or `TLMC_ACCOUNT_MASTER_KEY`),
 per-account `0700` sandboxes and quota-aware routing. With an empty `tlmc.accounts` table the system falls back to
 single-account mode. Commands: `tlmc account import-ambient|login|list|show|refresh|set-limits|enable|disable|remove`,
-`tlmc account export-bundle|import-bundle`, `tlmc task rebind-account`. See `docs/account-manager-usage.md`.
+`tlmc account export-bundle|import-bundle`, `tlmc task rebind-account`. See `docs/operations.md`.
 
 > Make sure your use of any pooled third-party account complies with that service's terms.
