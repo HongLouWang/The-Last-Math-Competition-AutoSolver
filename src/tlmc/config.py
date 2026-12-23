@@ -166,6 +166,18 @@ class PrTrackerCfg(_Strict):
     poll_minutes: int = Field(10, ge=1)
 
 
+class ReworkCfg(_Strict):
+    enabled: bool = True
+    mode: Literal["auto", "manual"] | None = None  # None = follow submit.mode
+    detect: Literal["closed", "changes_requested", "both"] = "closed"
+    resubmit_strategy: Literal["new_pr", "update_or_new", "reopen"] = "new_pr"
+    max_submissions_per_problem: int = Field(10, ge=1)
+    poll_minutes: int = Field(10, ge=1)
+
+    def effective_mode(self, submit_mode: str) -> str:
+        return self.mode or submit_mode
+
+
 class ResumerCfg(_Strict):
     interval_seconds: int = Field(60, ge=5)
     max_crash_retries: int = Field(3, ge=0)
@@ -188,6 +200,7 @@ class Settings(_Strict):
     lean: LeanCfg
     submit: SubmitCfg = SubmitCfg()
     pr_tracker: PrTrackerCfg = PrTrackerCfg()
+    rework: ReworkCfg = ReworkCfg()
     resumer: ResumerCfg = ResumerCfg()
     accounts: AccountsCfg = AccountsCfg()
     isolation: IsolationCfg = IsolationCfg()

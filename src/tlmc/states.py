@@ -26,6 +26,7 @@ class LocalStatus(StrEnum):
     submitted = "submitted"
     merged = "merged"
     pr_closed = "pr_closed"
+    resubmit_exhausted = "resubmit_exhausted"
     unprovable = "unprovable"
     solved_upstream = "solved_upstream"
 

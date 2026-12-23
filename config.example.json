@@ -14,6 +14,7 @@
   "lean": { "toolchain": "leanprover/lean4:v4.37.1", "mathlib_tag": "v4.37.1", "build_semaphore": 3 },
   "submit": { "mode": "manual", "recheck_upstream": true, "max_prs_per_hour": 6 },
   "pr_tracker": { "poll_minutes": 10 },
+  "rework": { "enabled": true, "mode": "manual", "detect": "closed", "resubmit_strategy": "new_pr", "max_submissions_per_problem": 10, "poll_minutes": 10 },
   "resumer": { "interval_seconds": 60, "max_crash_retries": 3, "unknown_reset_probe_minutes": 15 },
   "isolation": {
     "enabled": true,
