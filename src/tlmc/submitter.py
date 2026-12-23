@@ -127,6 +127,18 @@ class PrSubmitter:
             check = last.check_result if last is not None else None
             r_prov = (last.reviewer_provider if last and last.reviewer_provider else settings.reviewer.cli)
             r_model = (last.reviewer_model if last and last.reviewer_model else settings.reviewer.model)
+            prev_info: dict | None = None
+            if task.rework_of_submission_id is not None:
+                prev = s.get(Submission, task.rework_of_submission_id)
+                if prev is not None:
+                    prev_info = {
+                        "id": prev.id,
+                        "branch": prev.branch,
+                        "pr_number": prev.pr_number,
+                        "pr_url": prev.pr_url,
+                        "pr_state": prev.pr_state,
+                        "attempt_no": prev.attempt_no,
+                    }
         if settings.submit.recheck_upstream and self._sync_fn is not None:
             try:
                 self._sync_fn()
@@ -155,7 +167,18 @@ class PrSubmitter:
             active_mirror = GitMirror(self.mirror.path, fork, self.mirror.upstream_repo, tok,
                                       runner=self.mirror._run, url_for=self.mirror._url_for)
 
-        branch = f"submission-{problem_id}"
+        strategy = settings.rework.resubmit_strategy
+        attempt = (prev_info["attempt_no"] + 1) if prev_info else 1
+        if prev_info and strategy == "new_pr":
+            branch = f"submission-{problem_id}-r{attempt}"
+        elif prev_info and (
+            (strategy == "update_or_new" and prev_info["pr_state"] == "open") or strategy == "reopen"
+        ):
+            branch = prev_info["branch"]
+        elif prev_info:
+            branch = f"submission-{problem_id}-r{attempt}"
+        else:
+            branch = f"submission-{problem_id}"
         rel = f"solutions/{problem_id}/{gid}_submission_{self._clock():%Y%m%d%H%M%S}"
         kind = "proof" if outcome == "proved" else "disproof"
         main_theorem = read_result(ws).main_theorem or ""
@@ -172,31 +195,49 @@ class PrSubmitter:
                     else (lambda: active_mirror.push(branch))
                 )
                 self._retry("push", push_fn)
-            existing = self._own_open_pr(active_gh, settings.upstream_repo, gid, branch)
-            if existing is not None:
-                number, url = int(existing["number"]), existing.get("url") or ""
+            if prev_info and strategy == "reopen" and prev_info["pr_state"] == "closed" and prev_info["pr_number"]:
+                self._retry("reopen PR", lambda: active_gh.pr_reopen(settings.upstream_repo, prev_info["pr_number"]))
+                number, url = int(prev_info["pr_number"]), str(prev_info["pr_url"] or "")
             else:
-                body = render_pr_body(
-                    kind_title=kind.capitalize(), problem_id=problem_id, verdict=outcome or "",
-                    main_theorem=main_theorem, submission_dir=rel, axioms=axioms_from_check(check),
-                    prover_model=p_model, reviewer_model=r_model,
-                    prover_cli_label=CLI_LABELS.get(p_prov, "ZCode CLI"),
-                    reviewer_cli_label=CLI_LABELS.get(r_prov, "Antigravity CLI"),
-                    rounds=str(rounds),
-                )
-                number, url = self._retry("create PR", lambda: active_gh.pr_create(
-                    settings.upstream_repo, f"{gid}:{branch}", "main", f"{kind.capitalize()} of conjecture {problem_id}",
-                    body))
+                existing = self._own_open_pr(active_gh, settings.upstream_repo, gid, branch)
+                if existing is not None:
+                    number, url = int(existing["number"]), existing.get("url") or ""
+                else:
+                    body = render_pr_body(
+                        kind_title=kind.capitalize(), problem_id=problem_id, verdict=outcome or "",
+                        main_theorem=main_theorem, submission_dir=rel, axioms=axioms_from_check(check),
+                        prover_model=p_model, reviewer_model=r_model,
+                        prover_cli_label=CLI_LABELS.get(p_prov, "ZCode CLI"),
+                        reviewer_cli_label=CLI_LABELS.get(r_prov, "Antigravity CLI"),
+                        rounds=str(rounds),
+                    )
+                    if prev_info and prev_info["pr_number"]:
+                        body = body.rstrip() + f"\n\nSupersedes #{prev_info['pr_number']}.\n"
+                    number, url = self._retry("create PR", lambda: active_gh.pr_create(
+                        settings.upstream_repo, f"{gid}:{branch}", "main", f"{kind.capitalize()} of conjecture {problem_id}",
+                        body))
         except (GitError, GhError) as exc:
             return self._defer(task_id, "submit_failed", {"error": str(exc)[:500]}, RETRY_LATER)
         finally:
             if lease is not None:
                 self.account_pool.release_github(lease)
 
+        if prev_info and prev_info["pr_number"] and number != prev_info["pr_number"] and prev_info["pr_state"] == "open":
+            try:
+                active_gh.pr_close(settings.upstream_repo, prev_info["pr_number"], f"Superseded by #{number}")
+            except GhError as exc:
+                log.warning("failed to close superseded PR #%s: %s", prev_info["pr_number"], exc)
+
         with session_scope(self.engine) as s:
+            if prev_info is not None:
+                old_sub = s.get(Submission, prev_info["id"])
+                if old_sub is not None:
+                    old_sub.pr_state = "superseded"
             s.add(Submission(task_id=task_id, problem_id=problem_id, account_id=lease.account.id if lease else None,
                              branch=branch, submission_dir=rel,
-                             commit_sha=sha, pr_number=number, pr_url=url, pr_state="open"))
+                             commit_sha=sha, pr_number=number, pr_url=url, pr_state="open",
+                             attempt_no=attempt,
+                             rework_of_submission_id=prev_info["id"] if prev_info else None))
             transition(s, task_id, S.SUBMITTED, resume_after=None)
             s.get(Problem, problem_id).local_status = LocalStatus.submitted
         log.info("submitted task %s as PR #%s", task_id, number)

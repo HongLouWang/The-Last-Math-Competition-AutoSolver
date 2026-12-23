@@ -20,17 +20,29 @@ from tlmc.agents.base import AgentRequest, AgentResult, AgentRunner, FailureKind
 from tlmc.checker import CheckResult
 from tlmc.config import Settings
 from tlmc.ctx import history as ctx_history
-from tlmc.db.models import AgentRun, Problem, Round, Task
+from tlmc.db.models import AgentRun, Problem, Round, Submission, Task
 from tlmc.db.repo import add_event, set_unprovable, transition
 from tlmc.db.session import session_scope, utcnow
 from tlmc.isolation import build_isolation_spec
 from tlmc.pause import effective_pause
-from tlmc.prompts import prover_feedback_prompt, prover_initial_prompt, prover_resume_prompt, review_prompt
+from tlmc.prompts import (
+    prover_feedback_prompt,
+    prover_initial_prompt,
+    prover_resume_prompt,
+    prover_rework_prompt,
+    review_prompt,
+)
 from tlmc.redis_state import RedisState
 from tlmc.reviewer import parse_verdict
 from tlmc.states import COMPLETED_STATES, PAUSED_STATES, LocalStatus, Pause, UnprovableCategory, UpstreamStatus
 from tlmc.states import TaskState as S
-from tlmc.workspace import ContractError, create_review_sandbox, create_task_workspace, read_result
+from tlmc.workspace import (
+    ContractError,
+    create_review_sandbox,
+    create_task_workspace,
+    read_result,
+    write_rework_files,
+)
 
 log = logging.getLogger(__name__)
 QUOTA_RETRY = timedelta(minutes=15)
@@ -172,10 +184,21 @@ class Worker:
 
     # ---------------------------------------------------------------- stages
     def _start(self, task: Task) -> None:
+        prev_sub_dir: Path | None = None
         with session_scope(self.deps.engine) as s:
             statement = s.get(Problem, task.problem_id).statement_md
+            if task.rework_of_submission_id is not None:
+                prev_sub = s.get(Submission, task.rework_of_submission_id)
+                if prev_sub is not None:
+                    prev_task = s.get(Task, prev_sub.task_id)
+                    if prev_task is not None and prev_task.workspace_path:
+                        cand = Path(prev_task.workspace_path) / "submission"
+                        if cand.is_dir():
+                            prev_sub_dir = cand
         ws = create_task_workspace(self.deps.runs_base, task.problem_id, str(task.id), statement,
                                    self.deps.rules_md, self._settings(), self.deps.lean_template)
+        if task.rework_context:
+            write_rework_files(ws, task.rework_context, prev_sub_dir)
         self._move(S.PROVING, workspace_path=str(ws))
 
     def _gate(self, provider: str, stage: S) -> bool:
@@ -248,7 +271,10 @@ class Worker:
 
         fs_isolated = settings.isolation.filesystem_active("prover")
         if resume_sid is None:
-            prompt = prover_initial_prompt(task.problem_id, settings.review.max_rounds, isolated=fs_isolated)
+            if task.rework_context:
+                prompt = prover_rework_prompt(settings.review.max_rounds, task.rework_context)
+            else:
+                prompt = prover_initial_prompt(task.problem_id, settings.review.max_rounds, isolated=fs_isolated)
         elif task.last_feedback:
             prompt = prover_feedback_prompt(task.round, settings.review.max_rounds, task.last_feedback)
         else:
@@ -424,7 +450,12 @@ class Worker:
         settings = self._settings()
         if settings.dry_run or self.deps.submitter is None:
             return "wait"
-        if settings.submit.mode == "manual" and not task.submit_approved:
+        mode = (
+            settings.rework.effective_mode(settings.submit.mode)
+            if task.rework_of_submission_id is not None
+            else settings.submit.mode
+        )
+        if mode == "manual" and not task.submit_approved:
             return "wait"
         final = self.deps.submitter.submit(task.id)
         return "wait" if final == S.READY_TO_SUBMIT else None

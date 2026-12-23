@@ -122,6 +122,36 @@ def create_task_workspace(base: Path, problem_id: str, task_id: str, statement_m
     return ws
 
 
+def write_rework_files(ws: Path, context: str, prev_submission: Path | None) -> None:
+    """Write problem/REWORK.md and copy allow-listed user files from a previous submission."""
+    (ws / "problem").mkdir(parents=True, exist_ok=True)
+    (ws / "problem" / "REWORK.md").write_text("# Rework context\n\n" + context.strip() + "\n", encoding="utf-8")
+    if prev_submission is None or not prev_submission.is_dir():
+        return
+    dst_sub = ws / "submission"
+    for name in ("report.tex", "README.md"):
+        src = prev_submission / name
+        if src.is_file():
+            shutil.copy2(src, dst_sub / name)
+    prev_lean = prev_submission / "lean"
+    if prev_lean.is_dir():
+        for src in prev_lean.rglob("*.lean"):
+            rel = src.relative_to(prev_lean)
+            if ".lake" in rel.parts or rel.name == "lakefile.lean":
+                continue
+            target = dst_sub / "lean" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+    prev_scripts = prev_submission / "scripts"
+    if prev_scripts.is_dir():
+        for src in prev_scripts.rglob("*"):
+            if src.is_file():
+                rel = src.relative_to(prev_scripts)
+                target = dst_sub / "scripts" / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+
+
 def read_result(ws: Path) -> ProverResult:
     p = ws / "result.json"
     if not p.exists():
