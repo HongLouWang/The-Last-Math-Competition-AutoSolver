@@ -132,7 +132,7 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.filter.outputs.run == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build TLMC image
         if: steps.filter.outputs.run == 'true'
