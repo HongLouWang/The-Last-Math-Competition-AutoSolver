@@ -20,10 +20,12 @@ db_app = typer.Typer(help="Database commands")
 problem_app = typer.Typer(help="Problem commands")
 task_app = typer.Typer(help="Task commands")
 rework_app = typer.Typer(help="PR rework commands")
+control_app = typer.Typer(help="Redis control channel tools")
 app.add_typer(db_app, name="db")
 app.add_typer(problem_app, name="problem")
 app.add_typer(task_app, name="task")
 app.add_typer(rework_app, name="rework")
+app.add_typer(control_app, name="control")
 
 
 @app.command("init")
@@ -430,26 +432,20 @@ def submit(task_id: str) -> None:
     import uuid
 
     from tlmc.services.procs import Spawner
-    from tlmc.states import TaskState
+    from tlmc.task_ops import approve_submission
 
     c = build_context()
-    with session_scope(c.engine) as s:
-        t = s.get(Task, uuid.UUID(task_id))
-        if t is None:
-            typer.echo(f"task {task_id} not found")
-            raise typer.Exit(code=1)
-        if t.state != TaskState.READY_TO_SUBMIT:
-            typer.echo(f"task {task_id} is {t.state}, not READY_TO_SUBMIT")
-            raise typer.Exit(code=1)
-        t.submit_approved, t.resume_after = True, None
-    if c.settings.dry_run:
+    try:
+        res = approve_submission(c, Spawner(), uuid.UUID(task_id))
+    except (LookupError, ValueError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+    if res == "dry_run":
         typer.echo("approval recorded; dry_run is true, so nothing will be pushed")
-        return
-    if c.redis_state.is_alive(task_id):
+    elif res == "already_running":
         typer.echo("approval recorded; the task's worker is already running")
-        return
-    pid = Spawner().spawn_worker(task_id)
-    typer.echo(f"approval recorded; worker started (pid {pid})")
+    else:
+        typer.echo("approval recorded; worker started")
 
 
 @app.command("triage-batch", hidden=True)
@@ -551,6 +547,59 @@ def run_pr_rework_cmd() -> None:
 
     ctx, stop = _service_setup()
     run_pr_rework(build_service(ctx, build_spawner()), stop)
+
+
+@run_app.command("control")
+def run_control_cmd() -> None:
+    from tlmc.control import register_all
+    from tlmc.control.server import ControlServer
+
+    ctx, stop = _service_setup()
+    raw_key = ctx.secrets.control_hmac_key.get_secret_value() if ctx.secrets and ctx.secrets.control_hmac_key else ""
+    try:
+        key = bytes.fromhex(raw_key.strip())
+    except ValueError as exc:
+        raise typer.BadParameter("control_hmac_key must be valid hex (>= 64 hex chars)") from exc
+    if len(key) < 32:
+        raise typer.BadParameter("control_hmac_key must be at least 32 bytes (64 hex chars)")
+    register_all()
+    ControlServer(ctx, key).run(stop)
+
+
+@control_app.command("call")
+def control_call(
+    action: str,
+    body: str = typer.Argument("{}", help="JSON object payload for the control action"),
+    actor: str = typer.Option("cli", "--actor", help="Signed actor identity"),
+    timeout: float = typer.Option(15.0, "--timeout", help="Reply timeout in seconds"),
+) -> None:
+    """Send a signed request to the running Redis control channel and print its JSON reply."""
+    from tlmc.control.client import ControlCallError, ControlClient
+
+    ctx = build_context()
+    raw_key = ctx.secrets.control_hmac_key.get_secret_value() if ctx.secrets and ctx.secrets.control_hmac_key else ""
+    try:
+        key = bytes.fromhex(raw_key.strip())
+    except ValueError as exc:
+        typer.echo("invalid control_hmac_key in SK/sk.json")
+        raise typer.Exit(code=1) from exc
+    if len(key) < 32:
+        typer.echo("control_hmac_key must be at least 32 bytes (64 hex chars)")
+        raise typer.Exit(code=1)
+    try:
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("body must be a JSON object")
+    except (json.JSONDecodeError, ValueError) as exc:
+        typer.echo(f"invalid JSON body: {exc}")
+        raise typer.Exit(code=1) from exc
+    client = ControlClient(ctx.redis_state.r, key)
+    try:
+        data = client.call(action, payload, actor=actor, timeout_s=timeout)
+    except ControlCallError as exc:
+        typer.echo(json.dumps({"error": exc.code, "detail": exc.detail, "status": exc.status}, indent=2))
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
 
 
 @rework_app.command("unlock")

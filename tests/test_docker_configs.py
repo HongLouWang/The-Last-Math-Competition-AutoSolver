@@ -11,6 +11,11 @@ def test_supervisord_conf_has_no_hardcoded_personal_paths():
     assert "/root" not in conf
     assert "%(ENV_TLMC_ROOT)s" in conf
     assert "%(ENV_TLMC_VAR_DIR)s" in conf
+    assert "[program:pr-rework]" in conf
+    assert "command=tlmc run pr-rework" in conf
+    assert "[program:control]" in conf
+    assert "command=tlmc run control" in conf
+    assert "8021" not in conf
 
 
 def test_dockerignore_excludes_local_secrets_and_runtime_state():

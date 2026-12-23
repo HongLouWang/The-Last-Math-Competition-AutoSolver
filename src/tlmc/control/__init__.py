@@ -1,1 +1,8 @@
 """Signed Redis Streams control channel for AutoResolver (no HTTP server)."""
+
+from __future__ import annotations
+
+
+def register_all() -> None:
+    """Import query and write action modules so all handlers register in ACTIONS."""
+    from tlmc.control import actions, queries  # noqa: F401
