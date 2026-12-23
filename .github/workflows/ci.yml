@@ -1,0 +1,157 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Ruff
+        run: |
+          pip install --no-cache-dir "ruff>=0.8"
+          ruff check src tests
+
+      - name: Run Gitleaks
+        run: |
+          GITLEAKS_VERSION=8.24.2
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+          gitleaks git . --config .gitleaks.toml --no-banner --redact
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package with dev extras
+        run: pip install -e '.[dev]'
+
+      - name: Run unit tests
+        run: pytest
+
+  integration-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tlmc
+          POSTGRES_PASSWORD: tlmc
+          POSTGRES_DB: tlmc
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tlmc -d tlmc"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      TLMC_PG_URL: postgresql://tlmc:tlmc@127.0.0.1:5432/tlmc
+      TLMC_REDIS_URL: redis://127.0.0.1:6379/0
+      TLMC_TEST_PG_URL: postgresql://tlmc:tlmc@127.0.0.1:5432/tlmc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package with dev extras
+        run: pip install -e '.[dev]'
+
+      - name: Install system tools required by doctor
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+
+      - name: Apply Alembic migrations from scratch
+        run: |
+          cp config.example.json config.json
+          tlmc db upgrade
+
+      - name: Run integration tests
+        run: pytest -m integration
+
+      - name: Run doctor and fast demo
+        run: |
+          tlmc doctor --offline
+          tlmc demo --clean
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect whether runtime/docker files changed
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          if echo "$CHANGED" | grep -qvE '^docs/|\.md$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build TLMC image
+        if: steps.filter.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: tlmc-ci:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run container doctor and real-toolchain demo
+        if: steps.filter.outputs.run == 'true'
+        env:
+          TLMC_IMAGE: tlmc-ci:latest
+        run: |
+          docker compose up -d postgres redis
+          docker compose run --rm --no-build app tlmc db upgrade
+          docker compose run --rm --no-build app tlmc doctor --offline --require-toolchain
+          docker compose run --rm --no-build app tlmc demo --real-toolchain --clean
+          docker compose down -v

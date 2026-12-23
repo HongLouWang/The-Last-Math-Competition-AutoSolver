@@ -26,6 +26,7 @@ services:
       retries: 10
 
   app:
+    image: ${TLMC_IMAGE:-tlmc:local}
     build:
       context: .
       dockerfile: docker/Dockerfile
