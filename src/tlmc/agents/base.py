@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from tlmc.isolation import IsolationSpec
 
 
 class FailureKind(StrEnum):
@@ -28,6 +31,7 @@ class AgentRequest:
     cancel: threading.Event | None = None
     log_dir: Path | None = None
     env_overrides: dict[str, str] | None = None
+    isolation: IsolationSpec | None = None
 
 
 @dataclass

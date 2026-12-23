@@ -21,6 +21,13 @@ def test_repo_config_json_loads_with_spec_defaults():
     assert s.submit.recheck_upstream is True
     assert s.review.mode == "layered_with_prior"
     assert s.lean.mathlib_tag == "v4.37.1"
+    assert s.isolation.enabled is True
+    assert s.isolation.triage is True
+    assert s.isolation.resolve is True
+    assert s.isolation.filesystem is True
+    assert s.isolation.network is True
+    assert "github.com/RSI-Labs/The-Last-Math-Competition" in s.effective_blocked_urls()
+    assert "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver" in s.effective_blocked_urls()
 
 
 def test_unknown_key_is_rejected(tmp_path: Path):
@@ -157,3 +164,57 @@ def test_env_overrides_sk_json_and_config_and_var_dir(tmp_path: Path, monkeypatc
     assert sec.github_token.get_secret_value() == "ghp_file"
     assert sec.zai_oauth_token.get_secret_value() == "zai_from_env"
     assert var_dir() == tmp_path / "runtime-var"
+
+
+def test_discrete_env_vars_synthesize_urls_and_encode_passwords(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
+    monkeypatch.setenv("TLMC_PG_HOST", "pg.internal")
+    monkeypatch.setenv("TLMC_PG_PORT", "5435")
+    monkeypatch.setenv("TLMC_PG_USER", "tlmc_user")
+    monkeypatch.setenv("TLMC_PG_PASSWORD", "p@ss:w/rd#1")
+    monkeypatch.setenv("TLMC_PG_DB", "tlmc_db")
+    monkeypatch.setenv("TLMC_REDIS_HOST", "redis.internal")
+    monkeypatch.setenv("TLMC_REDIS_PORT", "6385")
+    monkeypatch.setenv("TLMC_REDIS_PASSWORD", "r@d!s/pw")
+    monkeypatch.setenv("TLMC_REDIS_DB", "3")
+
+    sec = load_secrets()
+    assert sec.pg_url.get_secret_value() == "postgresql://tlmc_user:p%40ss%3Aw%2Frd%231@pg.internal:5435/tlmc_db"
+    assert sec.redis_url.get_secret_value() == "redis://:r%40d%21s%2Fpw@redis.internal:6385/3"
+
+
+def test_password_without_host_does_not_clobber_sk_json_and_defaults_only_fill_placeholders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sk_dir = tmp_path / "SK"
+    sk_dir.mkdir()
+    sk_path = sk_dir / "sk.json"
+    sk_path.write_text(
+        json.dumps(
+            {
+                "pg_url": "postgresql://real_u:real_p@custom-pg:5432/tlmc",
+                "redis_url": "redis://:CHANGE_ME@127.0.0.1:6379/5",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
+    monkeypatch.setenv("TLMC_PG_PASSWORD", "ignored-without-host")
+    monkeypatch.setenv("TLMC_DEFAULT_PG_HOST", "postgres")
+    monkeypatch.setenv("TLMC_DEFAULT_PG_PASSWORD", "tlmc")
+    monkeypatch.setenv("TLMC_DEFAULT_REDIS_HOST", "redis")
+    monkeypatch.setenv("TLMC_DEFAULT_REDIS_PASSWORD", "bundled_pw")
+
+    sec = load_secrets()
+    # Real user value in SK/sk.json is preserved over TLMC_DEFAULT_* and orphan TLMC_PG_PASSWORD.
+    assert sec.pg_url.get_secret_value() == "postgresql://real_u:real_p@custom-pg:5432/tlmc"
+    # Placeholder CHANGE_ME value in SK/sk.json falls back to bundled container defaults.
+    assert sec.redis_url.get_secret_value() == "redis://:bundled_pw@redis:6379/0"
+
+    # Explicit TLMC_PG_URL / TLMC_PG_HOST still overrides everything.
+    monkeypatch.setenv("TLMC_PG_HOST", "override-host")
+    sec2 = load_secrets()
+    assert sec2.pg_url.get_secret_value() == "postgresql://tlmc:ignored-without-host@override-host:5432/tlmc"

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
 from tlmc.config import ProverCfg
+from tlmc.isolation import isolated_execution
 from tlmc.proc import CmdResult, Runner, run_cmd
 from tlmc.quota.glm import QUOTA_CODES, RATE_CODES, failure_code, failure_message, parse_reset_time, scan_zcode_failures
 
@@ -100,10 +101,8 @@ class ZCodeRunner:
         return args
 
     def run(self, req: AgentRequest) -> AgentResult:
-        env = os.environ.copy()
-        if req.env_overrides:
-            env.update(req.env_overrides)
-        zcode_home = Path(env["ZCODE_HOME"]) if req.env_overrides and "ZCODE_HOME" in req.env_overrides else None
+        overrides = dict(req.env_overrides or {})
+        zcode_home = Path(overrides["ZCODE_HOME"]) if "ZCODE_HOME" in overrides else None
         active_db = (
             req.cwd / ".tlmc" / "zcode-db.sqlite"
             if self.cfg.session_db_per_task
@@ -112,14 +111,28 @@ class ZCodeRunner:
         active_log_dir = (zcode_home / "cli" / "log") if zcode_home else self._log_dir
         if self.cfg.session_db_per_task:
             active_db.parent.mkdir(parents=True, exist_ok=True)
-            env["ZCODE_SESSION_DB_PATH"] = str(active_db)
+            overrides["ZCODE_SESSION_DB_PATH"] = str(active_db)
         args = self.build_command(req)
         log_dir = req.log_dir or (req.cwd / ".tlmc" / "logs")
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-        res = self._run(args, cwd=req.cwd, env=env, timeout_s=req.timeout_s, cancel=req.cancel,
-                        stdout_path=log_dir / f"zcode-{req.role}-{stamp}.out",
-                        stderr_path=log_dir / f"zcode-{req.role}-{stamp}.err")
+        with isolated_execution(
+            args,
+            req.cwd,
+            os.environ,
+            overrides,
+            req.isolation,
+            log_dir=log_dir,
+        ) as (exec_args, exec_env, _):
+            res = self._run(
+                exec_args,
+                cwd=req.cwd,
+                env=exec_env,
+                timeout_s=req.timeout_s,
+                cancel=req.cancel,
+                stdout_path=log_dir / f"zcode-{req.role}-{stamp}.out",
+                stderr_path=log_dir / f"zcode-{req.role}-{stamp}.err",
+            )
         parsed_out: dict = {}
         try:
             maybe_obj = json.loads(res.stdout) if res.stdout.lstrip().startswith("{") else {}

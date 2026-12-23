@@ -25,12 +25,20 @@ app.add_typer(task_app, name="task")
 def init_cmd(
     github_id: str | None = typer.Option(None, "--github-id", help="Your GitHub username"),
     fork_repo: str | None = typer.Option(None, "--fork-repo", help="Your fork (owner/repo)"),
+    pg_url: str | None = typer.Option(None, "--pg-url", help="PostgreSQL connection URL for SK/sk.json"),
+    redis_url: str | None = typer.Option(None, "--redis-url", help="Redis connection URL for SK/sk.json"),
     force: bool = typer.Option(False, "--force", help="Overwrite existing config.json / SK/sk.json"),
 ) -> None:
     """Create safe default config.json, SK/sk.json (0600), and var/ skeleton."""
     from tlmc.doctor import init_workspace
 
-    res = init_workspace(github_id=github_id, fork_repo=fork_repo, force=force)
+    res = init_workspace(
+        github_id=github_id,
+        fork_repo=fork_repo,
+        pg_url=pg_url,
+        redis_url=redis_url,
+        force=force,
+    )
     typer.echo(f"config:  {res.config_path} ({'created' if res.config_created else 'kept existing'})")
     typer.echo(f"secrets: {res.secrets_path} ({'created (0600)' if res.secrets_created else 'kept existing'})")
     typer.echo(f"var dir: {res.var_path}")

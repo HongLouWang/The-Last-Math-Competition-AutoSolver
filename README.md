@@ -55,19 +55,32 @@ Key design choices:
 
 You can run the full 2-round worker pipeline (Round 1 rejected by `sorry` check → Round 2 fixed, verified, and approved by an isolated reviewer) without any API keys, GitHub tokens, or Mathlib downloads.
 
-### Option A: Docker Compose (recommended — includes real Lean 4 + LaTeX)
+### Option A: One-Click Docker Deployment (recommended — includes real Lean 4 + LaTeX)
 
 ```bash
-# 1. Start PostgreSQL and Redis
-docker compose up -d postgres redis
+# 1. One-click deploy (generates .env, config.json, and SK/sk.json, runs db upgrade & doctor)
+./scripts/deploy.sh --demo
 
-# 2. Apply database migrations and verify the container environment
+# Or step-by-step with Docker Compose directly:
+docker compose up -d postgres redis
 docker compose run --rm app tlmc db upgrade
 docker compose run --rm app tlmc doctor --offline --require-toolchain
-
-# 3. Run the 2-round demo with real `lake build`, `#print axioms`, and `latexmk -pdf`
 docker compose run --rm app tlmc demo --real-toolchain
 ```
+
+To deploy **standalone PostgreSQL and Redis containers** separately, or connect `tlmc` to **your own existing PostgreSQL & Redis**:
+
+```bash
+# Deploy only standalone PostgreSQL + Redis containers (docker/infra/compose.yaml)
+./scripts/deploy.sh --infra-only
+
+# Deploy only the app container against custom / external PostgreSQL & Redis
+./scripts/deploy.sh --external-db \
+  --pg-url "postgresql://tlmc:CHANGE_ME@127.0.0.1:5432/tlmc" \
+  --redis-url "redis://:CHANGE_ME@127.0.0.1:6379/0"
+```
+
+You can also customize connections via `.env` (see `.env.example`), `TLMC_PG_URL` / `TLMC_REDIS_URL`, discrete host variables (`TLMC_PG_HOST`, `TLMC_REDIS_HOST`, etc.), or `SK/sk.json` (`tlmc init --pg-url ... --redis-url ...`). See [Operations & Multi-Account Manager](docs/operations.md) for details.
 
 ### Option B: Local Python 3.12+ (fast mode)
 

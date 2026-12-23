@@ -1,10 +1,15 @@
 """Prompts sent to the prover and the reviewer. Detailed rules live in the AGENTS.md templates."""
 
 
-def prover_initial_prompt(problem_id: str, max_rounds: int) -> str:
+def prover_initial_prompt(problem_id: str, max_rounds: int, *, isolated: bool = False) -> str:
+    history_step = (
+        "First read `problem/HISTORY.md` (if present) to learn from earlier attempts. "
+        if isolated
+        else f"First run `tlmc ctx history {problem_id}` to learn from earlier attempts. "
+    )
     return (
         f"Read AGENTS.md in the current directory and follow it exactly. Your task is conjecture {problem_id} "
-        "(problem/ORIGINAL.md). First run `tlmc ctx history " + problem_id + "` to learn from earlier attempts. "
+        f"(problem/ORIGINAL.md). {history_step}"
         "Decide whether the conjecture is true or false, then produce the Lean 4 project, report.tex and README.md "
         "in submission/, and finally write result.json as specified. Prefer an explicit counterexample when the "
         f"statement is false. This is round 1 of {max_rounds}. Work autonomously; nobody will answer questions."

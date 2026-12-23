@@ -10,14 +10,22 @@ and the optional multi-account manager.
 All runtime paths and secrets can be configured via environment variables (which always take precedence
 over `SK/sk.json`), enabling stateless containers and CI workflows without a secrets file on disk.
 
+Database & Redis resolution order:
+1. Full URL environment variables: `TLMC_PG_URL`, `TLMC_REDIS_URL`
+2. Discrete host environment variables (active only when `*_HOST` is set): `TLMC_PG_HOST` / `TLMC_PG_PORT` / `TLMC_PG_USER` / `TLMC_PG_PASSWORD` / `TLMC_PG_DB` and `TLMC_REDIS_HOST` / `TLMC_REDIS_PORT` / `TLMC_REDIS_USER` / `TLMC_REDIS_PASSWORD` / `TLMC_REDIS_DB`
+3. `SK/sk.json` (`pg_url`, `redis_url`)
+4. Bundled container fallback (`TLMC_DEFAULT_PG_*` / `TLMC_DEFAULT_REDIS_*`, used only when `SK/sk.json` is absent or still has `CHANGE_ME`)
+
 | Variable | Purpose | Default |
 |---|---|---|
 | `TLMC_ROOT` | Repository / app root directory | Package parent directory (`/app` in Docker) |
 | `TLMC_VAR_DIR` | Mutable runtime data directory (`mirror/`, `runs/`, `reviews/`, `archive/`, `accounts/`, `logs/`) | `$TLMC_ROOT/var` |
 | `TLMC_CONFIG` | Path to `config.json` | `$TLMC_ROOT/config.json` |
 | `TLMC_SECRETS` | Path to `SK/sk.json` | `$TLMC_ROOT/SK/sk.json` |
-| `TLMC_PG_URL` | PostgreSQL connection URL | `SK/sk.json:pg_url` |
-| `TLMC_REDIS_URL` | Redis connection URL | `SK/sk.json:redis_url` |
+| `TLMC_PG_URL` | PostgreSQL connection URL (highest priority) | `SK/sk.json:pg_url` |
+| `TLMC_PG_HOST` (+ `PORT`, `USER`, `PASSWORD`, `DB`) | Discrete PostgreSQL connection fields (used when `TLMC_PG_URL` is unset and `TLMC_PG_HOST` is non-empty) | unset |
+| `TLMC_REDIS_URL` | Redis connection URL (highest priority) | `SK/sk.json:redis_url` |
+| `TLMC_REDIS_HOST` (+ `PORT`, `USER`, `PASSWORD`, `DB`) | Discrete Redis connection fields (used when `TLMC_REDIS_URL` is unset and `TLMC_REDIS_HOST` is non-empty) | unset |
 | `TLMC_GITHUB_TOKEN` | GitHub PAT for `gh` / mirror push | `SK/sk.json:github_token` (or ambient `gh auth`) |
 | `TLMC_ZAI_OAUTH_TOKEN` | Z.ai quota token (alias: `ZAI_API_KEY`) | `SK/sk.json:zai_oauth_token` / `ZAI_API_KEY` |
 | `TLMC_ACCOUNT_MASTER_KEY` | 256-bit URL-safe base64 key for `tlmc.accounts` encryption | `SK/sk.json:account_master_key` |
@@ -26,21 +34,60 @@ over `SK/sk.json`), enabling stateless containers and CI workflows without a sec
 
 ---
 
-## 2. Docker Compose Deployment
+## 2. Docker Compose Deployment Topologies
+
+Three Compose topologies are provided so you can either deploy the full stack with one command or separate PostgreSQL & Redis from the application container:
+
+### 2.1 Mode A: One-Click All-in-One Stack (`compose.yaml` + `scripts/deploy.sh`)
 
 `compose.yaml` brings up PostgreSQL 16 (bound to `127.0.0.1` only), Redis 7, and the `app` container
 with `init: true` so orphaned worker subprocesses are reaped cleanly.
 
 ```bash
-# Build with the Lean toolchain pinned in config.example.json
-docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1
+# One-click deploy (creates .env, config.json, SK/sk.json, migrates DB, verifies doctor)
+./scripts/deploy.sh --demo
 
-# Start infrastructure and verify health
+# Or manually with Docker Compose:
+docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1
 docker compose up -d postgres redis
 docker compose run --rm app tlmc db upgrade
 docker compose run --rm app tlmc doctor --offline --require-toolchain
 docker compose run --rm app tlmc demo --real-toolchain
 ```
+
+If optional Dashboard submodules are checked out (`git submodule update --init --recursive`), add
+`-f docker/compose.dashboard.yaml` (or pass `--with-dashboard` to `./scripts/deploy.sh`) to start the
+Dashboard Backend (`127.0.0.1:8011`) and Frontend (`127.0.0.1:8012`) alongside the stack.
+
+### 2.2 Mode B: Standalone PostgreSQL & Redis (`docker/infra/compose.yaml`)
+
+Deploy dedicated, decoupled PostgreSQL and Redis containers independently of the application lifecycle:
+
+```bash
+cp .env.example .env
+# Edit TLMC_PG_PASSWORD, TLMC_REDIS_PASSWORD, TLMC_PG_PORT, TLMC_REDIS_PORT in .env
+docker compose --env-file .env -f docker/infra/compose.yaml up -d
+# Or via helper script:
+./scripts/deploy.sh --infra-only
+```
+
+### 2.3 Mode C: App-Only Against Custom / External PostgreSQL & Redis (`docker/compose.app.yaml`)
+
+Connect TLMC to an external PostgreSQL and Redis (either Mode B above or your own managed instances) without starting bundled DB containers:
+
+```bash
+./scripts/deploy.sh --external-db \
+  --pg-url "postgresql://tlmc:CHANGE_ME@127.0.0.1:5432/tlmc" \
+  --redis-url "redis://:CHANGE_ME@127.0.0.1:6379/0"
+```
+
+Alternatively, configure `.env` (`TLMC_PG_URL`/`TLMC_REDIS_URL` or `TLMC_PG_HOST`/`TLMC_REDIS_HOST`) or `SK/sk.json`, then run:
+
+```bash
+docker compose --env-file .env -f docker/compose.app.yaml -f docker/compose.config.yaml up -d --build
+```
+
+> **Linux Host Loopback Note:** If your standalone PostgreSQL/Redis binds strictly to `127.0.0.1` on a Linux Docker host, `host.docker.internal` inside a bridge-networked `app` container will not reach `127.0.0.1`. In that case, either attach both stacks to a shared Docker network, bind the DB port to the `docker0` bridge IP, or add `network_mode: host` in a local `compose.override.yaml`.
 
 ### Mounting Agent CLIs & Config
 

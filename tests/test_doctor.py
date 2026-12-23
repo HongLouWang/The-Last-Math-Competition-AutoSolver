@@ -115,3 +115,24 @@ def test_cli_init_and_doctor_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert res_doc.exit_code == 0, res_doc.output
     parsed = json.loads(res_doc.output)
     assert isinstance(parsed, list) and any(r["name"] == "postgres" and r["status"] == "OK" for r in parsed)
+
+
+def test_cli_init_accepts_custom_pg_and_redis_urls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        [
+            "init",
+            "--github-id",
+            "tester",
+            "--pg-url",
+            "postgresql://custom:pw@db.example:5435/tlmc",
+            "--redis-url",
+            "redis://:pw@redis.example:6385/2",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    sec = load_secrets(tmp_path / "SK" / "sk.json")
+    assert sec.pg_url.get_secret_value() == "postgresql://custom:pw@db.example:5435/tlmc"
+    assert sec.redis_url.get_secret_value() == "redis://:pw@redis.example:6385/2"

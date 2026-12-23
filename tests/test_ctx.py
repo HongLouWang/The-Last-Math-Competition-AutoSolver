@@ -50,6 +50,8 @@ def test_search_show_history_files(engine):
         h = ctx.history(s, PID)
         assert "rejected_review" in h and "[major] Main.lean: statement is weaker" in h
         assert f"#{rid} prover/zcode" in h
+        h_redacted = ctx.history(s, PID, redact_external=True)
+        assert "rejected_review" in h_redacted and "[major] Main.lean: statement is weaker" in h_redacted
         assert [a.kind for a in ctx.files(s, str(tid))] == ["transcript"]
     assert ctx.parse_range("..5") == (None, 5) and ctx.parse_range(None) == (None, None)
 

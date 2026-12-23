@@ -27,8 +27,11 @@ def test_workspace_layout_and_contract(tmp_path: Path, template: Path):
     s = load_settings(repo_root() / "config.example.json")
     ws = create_task_workspace(tmp_path / "runs", "00000000001", "t-1", "# 00000000001\nstmt", "## Rules", s, template)
     assert (ws / "problem" / "ORIGINAL.md").read_text().startswith("# 00000000001")
+    assert (ws / "problem" / "HISTORY.md").is_file()
     agents = (ws / "AGENTS.md").read_text()
-    assert "tlmc ctx history 00000000001" in agents and "{" not in agents.split("```json")[0]
+    assert "The Last Math Competition" in agents
+    assert "problem/HISTORY.md" in agents and "tlmc ctx" not in agents and "{" not in agents.split("```json")[0]
+    assert "Isolation boundaries" in agents
     assert (ws / "submission" / "lean" / "Main.lean").exists()
     assert "00000000001" in (ws / "submission" / "report.tex").read_text()
     with pytest.raises(ContractError):
@@ -43,6 +46,16 @@ def test_workspace_layout_and_contract(tmp_path: Path, template: Path):
         read_result(ws)  # UNPROVABLE.md missing
     (ws / "UNPROVABLE.md").write_text("x" * 900)
     assert read_result(ws).verdict == "unprovable"
+
+
+def test_workspace_without_isolation_keeps_tlmc_ctx_instructions(tmp_path: Path, template: Path):
+    s = load_settings(repo_root() / "config.example.json")
+    no_iso = s.model_copy(update={"isolation": s.isolation.model_copy(update={"enabled": False})})
+    ws = create_task_workspace(tmp_path / "runs", "00000000001", "t-1", "# 00000000001\nstmt", "## Rules", no_iso, template)
+    agents = (ws / "AGENTS.md").read_text()
+    assert "tlmc ctx history 00000000001" in agents
+    assert "Isolation boundaries" not in agents
+    assert not (ws / "problem" / "HISTORY.md").exists()
 
 
 def test_review_sandbox_is_isolated(tmp_path: Path, template: Path):
