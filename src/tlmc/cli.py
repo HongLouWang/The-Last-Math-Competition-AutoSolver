@@ -59,6 +59,31 @@ def doctor_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("demo")
+def demo_cmd(
+    real_toolchain: bool = typer.Option(
+        False, "--real-toolchain", help="Run real `lake build`, axiom check, and `latexmk -pdf` (no Mathlib download)"
+    ),
+    clean: bool = typer.Option(False, "--clean", help="Drop `tlmc_demo` schema and var/demo/ after completion"),
+) -> None:
+    """Run a self-contained 2-round demo with zero paid accounts or GitHub tokens."""
+    from tlmc.demo import run_demo
+    from tlmc.states import TaskState
+
+    summary = run_demo(real_toolchain=real_toolchain, clean=clean)
+    mode = "real Lean 4 + LaTeX toolchain" if summary.real_toolchain else "fast simulated build"
+    typer.echo(f"demo completed ({mode})")
+    typer.echo(f"  schema:    {summary.schema}{' (cleaned)' if clean else ''}")
+    typer.echo(f"  task:      {summary.task_id}")
+    typer.echo(f"  state:     {summary.final_state} (dry_run=True; nothing pushed)")
+    typer.echo(f"  rounds:    {summary.rounds} ({' -> '.join(summary.round_statuses)})")
+    if not clean:
+        typer.echo(f"  workspace: {summary.workspace_path}")
+        typer.echo(f"  sandbox:   {summary.review_sandbox_path}")
+    if summary.final_state != TaskState.READY_TO_SUBMIT:
+        raise typer.Exit(code=1)
+
+
 @db_app.command("upgrade")
 def db_upgrade() -> None:
     """Apply Alembic migrations."""
