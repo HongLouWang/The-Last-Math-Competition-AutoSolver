@@ -198,6 +198,12 @@ class ControlServer:
                 handled += 1
         return handled
 
+    def _emit_heartbeat(self) -> None:
+        try:
+            self.ctx.redis_state.service_heartbeat("control")
+        except Exception:  # noqa: BLE001 - heartbeat errors must never kill the control server
+            log.exception("control service heartbeat failed")
+
     def run(self, stop: threading.Event) -> None:
         rs = self.ctx.redis_state
         if not rs.acquire_lock(LOCK_NAME, self.consumer, LOCK_TTL_S):
@@ -207,12 +213,14 @@ class ControlServer:
             recovered = self.recover_pending()
             if recovered:
                 log.info("recovered %d interrupted pending control requests", recovered)
+            self._emit_heartbeat()
             workers = self._ctl_cfg().read_workers
             last_refresh = self._clock()
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ctl-read") as pool:
                 while not stop.is_set():
                     if self._clock() - last_refresh >= LOCK_TTL_S / 3:
                         rs.acquire_lock(LOCK_NAME, self.consumer, LOCK_TTL_S)
+                        self._emit_heartbeat()
                         last_refresh = self._clock()
                     try:
                         self.poll_once(block_ms=1000, pool=pool)

@@ -21,10 +21,21 @@ def install_stop_handlers(stop: threading.Event) -> None:
     signal.signal(signal.SIGINT, _handler)
 
 
-def run_loop(name: str, tick: Callable[[], object], interval_s: Callable[[], float], stop: threading.Event,
-             backoff_base: float = 5.0) -> None:
+def run_loop(
+    name: str,
+    tick: Callable[[], object],
+    interval_s: Callable[[], float],
+    stop: threading.Event,
+    backoff_base: float = 5.0,
+    heartbeat_fn: Callable[[], None] | None = None,
+) -> None:
     failures = 0
     while not stop.is_set():
+        if heartbeat_fn is not None:
+            try:
+                heartbeat_fn()
+            except Exception:  # noqa: BLE001 - heartbeat errors must never kill the loop
+                log.exception("%s heartbeat failed", name)
         try:
             tick()
             failures = 0

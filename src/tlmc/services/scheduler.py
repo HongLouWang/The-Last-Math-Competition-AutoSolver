@@ -138,9 +138,14 @@ class Scheduler:
         return rep
 
 
-def run_scheduler(scheduler: Scheduler, stop: threading.Event) -> None:
+def run_scheduler(
+    scheduler: Scheduler,
+    stop: threading.Event,
+    heartbeat_fn: Callable[[], None] | None = None,
+) -> None:
     rs = scheduler.d.redis_state
     owner = f"{socket.gethostname()}:{os.getpid()}"
+    hb = heartbeat_fn or (lambda: rs.service_heartbeat("scheduler"))
 
     def tick() -> None:
         if not rs.acquire_lock("scheduler", owner, LOCK_TTL_S):
@@ -151,6 +156,6 @@ def run_scheduler(scheduler: Scheduler, stop: threading.Event) -> None:
         scheduler.d.spawner.reap()
 
     try:
-        run_loop("scheduler", tick, lambda: LOOP_S, stop)
+        run_loop("scheduler", tick, lambda: LOOP_S, stop, heartbeat_fn=hb)
     finally:
         rs.release_lock("scheduler", owner)

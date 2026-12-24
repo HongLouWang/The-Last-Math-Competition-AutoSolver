@@ -502,7 +502,11 @@ def run_scheduler_cmd() -> None:
     from tlmc.services.scheduler import run_scheduler
 
     ctx, stop = _service_setup()
-    run_scheduler(build_scheduler(ctx, build_spawner()), stop)
+    run_scheduler(
+        build_scheduler(ctx, build_spawner()),
+        stop,
+        heartbeat_fn=lambda: ctx.redis_state.service_heartbeat("scheduler"),
+    )
 
 
 @run_app.command("resumer")
@@ -524,7 +528,13 @@ def run_resumer_cmd() -> None:
         if any(rep.values()):
             log.info("resumer tick: %s", rep)
 
-    run_loop("resumer", tick, lambda: load_settings().resumer.interval_seconds, stop)
+    run_loop(
+        "resumer",
+        tick,
+        lambda: load_settings().resumer.interval_seconds,
+        stop,
+        heartbeat_fn=lambda: ctx.redis_state.service_heartbeat("resumer"),
+    )
 
 
 @run_app.command("pr-tracker")
@@ -536,8 +546,13 @@ def run_pr_tracker_cmd() -> None:
 
     ctx, stop = _service_setup()
     pool = build_account_pool(ctx)
-    run_loop("pr-tracker", lambda: poll_once(ctx.engine, ctx.gh, load_settings().upstream_repo, account_pool=pool),
-             lambda: load_settings().pr_tracker.poll_minutes * 60, stop)
+    run_loop(
+        "pr-tracker",
+        lambda: poll_once(ctx.engine, ctx.gh, load_settings().upstream_repo, account_pool=pool),
+        lambda: load_settings().pr_tracker.poll_minutes * 60,
+        stop,
+        heartbeat_fn=lambda: ctx.redis_state.service_heartbeat("pr-tracker"),
+    )
 
 
 @run_app.command("pr-rework")
@@ -546,7 +561,11 @@ def run_pr_rework_cmd() -> None:
     from tlmc.services.runtime import build_spawner
 
     ctx, stop = _service_setup()
-    run_pr_rework(build_service(ctx, build_spawner()), stop)
+    run_pr_rework(
+        build_service(ctx, build_spawner()),
+        stop,
+        heartbeat_fn=lambda: ctx.redis_state.service_heartbeat("pr-rework"),
+    )
 
 
 @run_app.command("control")
@@ -661,7 +680,13 @@ def run_archiver_cmd() -> None:
     ctx, stop = _service_setup()
     roots = archive_roots()
     backfill(ctx.engine, ctx.redis_state)
-    run_loop("archiver", lambda: archiver_tick(ctx.engine, ctx.redis_state, roots), lambda: 0, stop)
+    run_loop(
+        "archiver",
+        lambda: archiver_tick(ctx.engine, ctx.redis_state, roots),
+        lambda: 0,
+        stop,
+        heartbeat_fn=lambda: ctx.redis_state.service_heartbeat("archiver"),
+    )
 
 
 account_app = typer.Typer(help="Manage multi-provider accounts, tokens, and quotas")

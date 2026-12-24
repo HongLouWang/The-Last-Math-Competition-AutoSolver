@@ -145,6 +145,12 @@ def run_account_manager(svc: AccountManagerService, stop: threading.Event) -> No
         log.info("account_manager tick: %s", rep)
 
     try:
-        run_loop("account-manager", tick, lambda: svc._settings_fn().accounts.refresh_interval_seconds, stop)
+        run_loop(
+            "account-manager",
+            tick,
+            lambda: svc._settings_fn().accounts.refresh_interval_seconds,
+            stop,
+            heartbeat_fn=lambda: rs.service_heartbeat("account-manager"),
+        )
     finally:
         rs.release_lock("account_manager", owner)
