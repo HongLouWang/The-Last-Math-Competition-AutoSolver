@@ -1107,33 +1107,17 @@ def task_rebind_account(
     """Rebind a task to a different prover account (clears CLI session ID, preserves workspace files)."""
     import uuid
 
-    from tlmc.db.models import Account
-    from tlmc.db.repo import add_event
+    from tlmc.task_ops import rebind_task_account
 
     if bool(account) == bool(auto):
         typer.echo("specify exactly one of --account <name> or --auto")
         raise typer.Exit(code=1)
     c = build_context()
-    with session_scope(c.engine) as s:
-        t = s.get(Task, uuid.UUID(task_id))
-        if t is None:
-            typer.echo(f"task {task_id} not found")
-            raise typer.Exit(code=1)
-        if auto:
-            t.prover_account_id = None
-            t.prover_provider = None
-            t.prover_model = None
-        else:
-            acct = s.scalar(select(Account).where(Account.name == account))
-            if acct is None:
-                typer.echo(f"account {account!r} not found")
-                raise typer.Exit(code=1)
-            t.prover_account_id = acct.id
-            t.prover_provider = acct.provider
-        t.prover_session_id = None
-        t.zcode_session_id = None
-        t.resume_after = None
-        add_event(s, "task_account_rebound", {"account": account or "auto"}, task_id=t.id, problem_id=t.problem_id)
+    try:
+        rebind_task_account(c, uuid.UUID(task_id), account=account, auto=auto)
+    except (LookupError, ValueError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
     typer.echo(f"task {task_id} rebound to {account or 'auto'}")
 
 

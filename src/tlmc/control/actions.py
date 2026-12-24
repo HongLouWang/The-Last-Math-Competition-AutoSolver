@@ -14,7 +14,7 @@ from tlmc.db.repo import add_event, reset_problem
 from tlmc.db.session import session_scope
 from tlmc.rework.repo import unlock
 from tlmc.states import Pause
-from tlmc.task_ops import approve_submission
+from tlmc.task_ops import approve_submission, rebind_task_account, resume_task
 
 
 class _StrictBody(BaseModel):
@@ -47,6 +47,16 @@ class ReworkUnlockBody(_StrictBody):
 class ReworkSetLimitBody(_StrictBody):
     problem_id: str = Field(..., min_length=1, max_length=11)
     limit: int | None = Field(None, ge=1)
+
+
+class TaskResumeBody(_StrictBody):
+    task_id: str
+
+
+class TaskRebindAccountBody(_StrictBody):
+    task_id: str
+    account: str | None = Field(None, min_length=1, max_length=64)
+    auto: bool = False
 
 
 @register("config.patch", "write", ConfigPatchBody)
@@ -132,3 +142,49 @@ def handle_rework_set_limit(ctx: Any, body: ReworkSetLimitBody, actor: str) -> d
         p.rework_max_submissions = body.limit
         add_event(s, "ctl_rework_set_limit", {"actor": actor, "limit": body.limit}, problem_id=body.problem_id)
     return {"problem_id": body.problem_id, "limit": body.limit}
+
+
+@register("tasks.resume", "write", TaskResumeBody)
+def handle_tasks_resume(ctx: Any, body: TaskResumeBody, actor: str) -> dict[str, Any]:
+    try:
+        tid = uuid.UUID(body.task_id)
+    except ValueError as exc:
+        raise ControlError(422, "invalid_body", "invalid task UUID") from exc
+    spawner = getattr(ctx, "spawner", None)
+    if spawner is None:
+        from tlmc.services.runtime import build_spawner
+
+        spawner = build_spawner()
+    try:
+        state, res = resume_task(ctx, spawner, tid)
+    except LookupError as exc:
+        raise ControlError(404, "not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise ControlError(409, "illegal_state", str(exc)) from exc
+    with session_scope(ctx.engine) as s:
+        add_event(s, "ctl_tasks_resume", {"actor": actor, "state": state, "result": res}, task_id=tid)
+    return {"task_id": str(tid), "state": state, "result": res}
+
+
+@register("tasks.rebind_account", "write", TaskRebindAccountBody)
+def handle_tasks_rebind_account(ctx: Any, body: TaskRebindAccountBody, actor: str) -> dict[str, Any]:
+    try:
+        tid = uuid.UUID(body.task_id)
+    except ValueError as exc:
+        raise ControlError(422, "invalid_body", "invalid task UUID") from exc
+    if bool(body.account) == bool(body.auto):
+        raise ControlError(422, "invalid_body", "specify exactly one of account or auto=true")
+    try:
+        out = rebind_task_account(ctx, tid, account=body.account, auto=body.auto)
+    except LookupError as exc:
+        raise ControlError(404, "not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise ControlError(409, "illegal_state", str(exc)) from exc
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_tasks_rebind_account",
+            {"actor": actor, "account": out["account"], "prover_provider": out["prover_provider"]},
+            task_id=tid,
+        )
+    return out
