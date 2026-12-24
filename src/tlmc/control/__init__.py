@@ -5,4 +5,4 @@ from __future__ import annotations
 
 def register_all() -> None:
     """Import query and write action modules so all handlers register in ACTIONS."""
-    from tlmc.control import actions, queries, system_ops  # noqa: F401
+    from tlmc.control import accounts_ops, actions, queries, system_ops  # noqa: F401
