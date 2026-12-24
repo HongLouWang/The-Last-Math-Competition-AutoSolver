@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 import redis
 
@@ -48,6 +51,53 @@ class RedisState:
 
     def clear_heartbeat(self, task_id: str) -> None:
         self.r.delete(f"{self.p}hb:{task_id}")
+
+    # --- service heartbeats & watermarks -------------------------------------
+    def service_heartbeat(self, name: str, ttl: int = 180) -> None:
+        """Record a daemon liveness heartbeat with a bounded TTL."""
+        payload = json.dumps({"pid": os.getpid(), "ts": time.time(), "host": socket.gethostname()})
+        self.r.set(f"{self.p}svc:hb:{name}", payload, ex=ttl)
+
+    def read_service_heartbeats(self, names: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Read liveness status and metadata for the named daemons."""
+        now = time.time()
+        out: dict[str, dict[str, Any]] = {}
+        for name in names:
+            raw = self.r.get(f"{self.p}svc:hb:{name}")
+            if not raw:
+                out[name] = {"alive": False, "ts": None, "pid": None, "host": None, "age_seconds": None}
+                continue
+            try:
+                data = json.loads(raw)
+                ts = float(data["ts"])
+                out[name] = {
+                    "alive": True,
+                    "ts": ts,
+                    "pid": data.get("pid"),
+                    "host": data.get("host"),
+                    "age_seconds": max(0, int(now - ts)),
+                }
+            except (ValueError, KeyError, TypeError):
+                out[name] = {"alive": True, "ts": None, "pid": None, "host": None, "age_seconds": None}
+        return out
+
+    def watermarks(self, max_parallel: int, lake_limit: int, max_prs_per_hour: int) -> dict[str, Any]:
+        """Return current Redis semaphore, queue, rate-limit, concurrency, and pause watermarks."""
+        now = time.time()
+        lake_key = self.p + "sem:lake"
+        self.r.zremrangebyscore(lake_key, "-inf", now - 14400)
+        pr_key = self.p + "pr:rate"
+        self.r.zremrangebyscore(pr_key, "-inf", now - 3600)
+        return {
+            "lake_slots_used": int(self.r.zcard(lake_key)),
+            "lake_slots_total": lake_limit,
+            "archive_queue_len": int(self.r.llen(self.p + "archive:queue")),
+            "pr_rate_last_hour": int(self.r.zcard(pr_key)),
+            "pr_rate_limit": max_prs_per_hour,
+            "effective_concurrency": self.effective_concurrency(max_parallel),
+            "max_parallel": max_parallel,
+            "pause": str(self.get_pause()),
+        }
 
     # --- locks ---------------------------------------------------------------
     def acquire_lock(self, name: str, owner: str, ttl: int) -> bool:

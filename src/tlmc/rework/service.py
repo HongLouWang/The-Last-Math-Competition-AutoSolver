@@ -263,9 +263,14 @@ def build_service(ctx, spawner) -> ReworkService:
     )
 
 
-def run_pr_rework(service: ReworkService, stop: threading.Event) -> None:
+def run_pr_rework(
+    service: ReworkService,
+    stop: threading.Event,
+    heartbeat_fn: Callable[[], None] | None = None,
+) -> None:
     rs = service.d.redis_state
     owner = f"{socket.gethostname()}:{os.getpid()}"
+    hb = heartbeat_fn or (lambda: rs.service_heartbeat("pr-rework"))
 
     def tick() -> None:
         if not rs.acquire_lock("pr-rework", owner, LOCK_TTL_S):
@@ -277,6 +282,6 @@ def run_pr_rework(service: ReworkService, stop: threading.Event) -> None:
         service.d.spawner.reap()
 
     try:
-        run_loop("pr-rework", tick, lambda: load_settings().rework.poll_minutes * 60, stop)
+        run_loop("pr-rework", tick, lambda: load_settings().rework.poll_minutes * 60, stop, heartbeat_fn=hb)
     finally:
         rs.release_lock("pr-rework", owner)
