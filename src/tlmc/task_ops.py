@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
-from tlmc.db.models import Task
+from sqlalchemy import select
+
+from tlmc.db.models import Account, Task
+from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope
 from tlmc.states import TaskState
+
+RESUMABLE_STATES = (TaskState.PAUSED_QUOTA, TaskState.PAUSED_MANUAL, TaskState.CRASHED)
 
 
 def approve_submission(ctx, spawner, task_id: uuid.UUID) -> str:
@@ -32,3 +38,81 @@ def approve_submission(ctx, spawner, task_id: uuid.UUID) -> str:
     if spawner is not None:
         spawner.spawn_worker(str(task_id))
     return "started"
+
+
+def resume_task(ctx, spawner, task_id: uuid.UUID) -> tuple[str, str]:
+    """Resume a paused or crashed task and spawn its worker.
+
+    Returns ``(state, "started")``.
+    Raises ``LookupError`` if missing, ``ValueError`` if not resumable or worker is alive.
+    """
+    with session_scope(ctx.engine) as s:
+        t = s.get(Task, task_id, with_for_update=True)
+        if t is None:
+            raise LookupError(f"task {task_id} not found")
+        if TaskState(t.state) not in RESUMABLE_STATES:
+            raise ValueError(f"task {task_id} is {t.state}, not resumable")
+        if ctx.redis_state.is_alive(str(task_id)):
+            raise ValueError(f"task {task_id} worker is already alive")
+        t.resume_after = None
+        state = str(t.state)
+
+    if spawner is not None:
+        pid = spawner.spawn_worker(str(task_id))
+        if pid is not None:
+            with session_scope(ctx.engine) as s:
+                row = s.get(Task, task_id)
+                if row is not None:
+                    row.pid = pid
+    return state, "started"
+
+
+def rebind_task_account(
+    ctx,
+    task_id: uuid.UUID,
+    account: str | None = None,
+    auto: bool = False,
+) -> dict[str, Any]:
+    """Rebind a non-running, unfinished task to a named prover account or auto-routing.
+
+    Clears CLI session IDs and ``resume_after`` while preserving workspace files.
+    Raises ``LookupError`` if task or account is missing, ``ValueError`` on invalid arguments or illegal state.
+    """
+    if bool(account) == bool(auto):
+        raise ValueError("specify exactly one of account or auto")
+
+    with session_scope(ctx.engine) as s:
+        t = s.get(Task, task_id, with_for_update=True)
+        if t is None:
+            raise LookupError(f"task {task_id} not found")
+        if t.finished_at is not None:
+            raise ValueError(f"task {task_id} is already finished")
+        if ctx.redis_state.is_alive(str(task_id)):
+            raise ValueError(f"task {task_id} is currently running")
+
+        prev_provider = t.prover_provider
+        if auto:
+            t.prover_account_id = None
+            t.prover_provider = None
+            t.prover_model = None
+        else:
+            acct = s.scalar(select(Account).where(Account.name == account))
+            if acct is None:
+                raise LookupError(f"account {account!r} not found")
+            t.prover_account_id = acct.id
+            t.prover_provider = acct.provider
+            if acct.provider != prev_provider:
+                t.prover_model = None
+
+        t.prover_session_id = None
+        t.zcode_session_id = None
+        t.resume_after = None
+        target_label = account or "auto"
+        add_event(
+            s,
+            "task_account_rebound",
+            {"account": target_label, "prover_provider": t.prover_provider},
+            task_id=t.id,
+            problem_id=t.problem_id,
+        )
+        return {"task_id": str(t.id), "account": target_label, "prover_provider": t.prover_provider}

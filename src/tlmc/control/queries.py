@@ -56,6 +56,7 @@ class TaskGetBody(_StrictBody):
 class PrsListBody(_StrictBody):
     state: str | None = None
     problem_id: str | None = None
+    has_rejection: bool | None = None
     limit: int = Field(50, ge=1, le=200)
     offset: int = Field(0, ge=0)
 
@@ -400,6 +401,10 @@ def handle_prs_list(ctx: Any, body: PrsListBody, _actor: str) -> dict[str, Any]:
             q = q.where(Submission.pr_state == body.state)
         if body.problem_id:
             q = q.where(Submission.problem_id == body.problem_id)
+        if body.has_rejection is True:
+            q = q.where(Submission.id.in_(select(Rejection.submission_id)))
+        elif body.has_rejection is False:
+            q = q.where(~Submission.id.in_(select(Rejection.submission_id)))
         total = s.scalar(select(func.count()).select_from(q.subquery())) or 0
         rows = list(s.scalars(q.order_by(Submission.id.desc()).limit(body.limit).offset(body.offset)))
         sub_ids = [r.id for r in rows]
