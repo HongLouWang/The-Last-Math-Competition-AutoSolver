@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import redis
@@ -23,6 +24,7 @@ class AppContext:
     redis_state: RedisState
     gh: GhClient | None
     mirror: GitMirror | None
+    settings_fn: Callable[[], Settings] | None = None
 
 
 def build_context() -> AppContext:

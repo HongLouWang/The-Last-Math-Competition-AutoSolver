@@ -583,10 +583,12 @@ def run_pr_rework_cmd() -> None:
 
 @run_app.command("control")
 def run_control_cmd() -> None:
+    from tlmc.config import load_settings
     from tlmc.control import register_all
     from tlmc.control.server import ControlServer
 
     ctx, stop = _service_setup()
+    ctx.settings_fn = load_settings
     raw_key = ctx.secrets.control_hmac_key.get_secret_value() if ctx.secrets and ctx.secrets.control_hmac_key else ""
     try:
         key = bytes.fromhex(raw_key.strip())

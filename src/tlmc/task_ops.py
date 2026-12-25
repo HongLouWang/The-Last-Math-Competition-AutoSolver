@@ -23,10 +23,7 @@ def _current_settings(ctx):
     cfg_path = getattr(ctx, "config_path", None)
     if cfg_path is not None:
         return load_settings(cfg_path)
-    try:
-        return load_settings()
-    except FileNotFoundError:
-        return ctx.settings
+    return ctx.settings
 
 
 def approve_submission(ctx, spawner, task_id: uuid.UUID) -> str:
