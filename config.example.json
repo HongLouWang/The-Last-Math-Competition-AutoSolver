@@ -6,9 +6,35 @@
   "github_id": "your-github-id",
   "fork_repo": "your-github-id/The-Last-Math-Competition",
   "upstream_repo": "RSI-Labs/The-Last-Math-Competition",
-  "triage": { "enabled": true, "batch_size": 10, "reasoning_level": "max" },
-  "prover": { "cli": "zcode", "model": "GLM-5.4", "reasoning_level": "max", "timeout_hours": 48, "session_db_per_task": false },
-  "reviewer": { "cli": "agy", "model": "gemini-4-carbon-high", "effort": null, "timeout_hours": 6, "isolated_project": true },
+  "agent_profiles": {
+    "zcode-glm-low": {
+      "coding_agent": "zcode",
+      "account_provider": "zai",
+      "model": "GLM-5.4",
+      "thinking_effort": "low",
+      "disable_thinking_effort": false,
+      "accounts": []
+    },
+    "zcode-glm-max": {
+      "coding_agent": "zcode",
+      "account_provider": "zai",
+      "model": "GLM-5.4",
+      "thinking_effort": "max",
+      "disable_thinking_effort": false,
+      "accounts": []
+    },
+    "agy-carbon-high": {
+      "coding_agent": "agy",
+      "account_provider": "agy",
+      "model": "gemini-4-carbon-high",
+      "thinking_effort": null,
+      "disable_thinking_effort": true,
+      "accounts": []
+    }
+  },
+  "triage": { "enabled": true, "batch_size": 10, "profile": "zcode-glm-low" },
+  "prover": { "profile": "zcode-glm-max", "timeout_hours": 48, "session_db_per_task": false },
+  "reviewer": { "profile": "agy-carbon-high", "timeout_hours": 6, "isolated_project": true },
   "review": { "mode": "layered_with_prior", "max_rounds": 30 },
   "quota": { "weekly_min": 0.05, "five_hour_min": 0.10, "glm_token_source": "sk_json", "glm_auth_header": "raw", "glm_base_url": "https://api.z.ai", "cache_seconds": 60 },
   "lean": { "toolchain": "leanprover/lean4:v4.37.1", "mathlib_tag": "v4.37.1", "build_semaphore": 3 },

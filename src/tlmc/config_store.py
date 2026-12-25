@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy import Engine
 
+from tlmc.agents.spec import agent_capabilities_payload
 from tlmc.config import Settings, settings_path
 from tlmc.db.models import ConfigRevision
 from tlmc.db.repo import add_event
@@ -20,6 +21,8 @@ EDITABLE: tuple[str, ...] = (
     "adaptive_concurrency",
     "pause",
     "dry_run",
+    "agent_profiles",
+    "agent_profiles.",
     "triage.",
     "prover.",
     "reviewer.",
@@ -77,6 +80,7 @@ def schema() -> dict[str, Any]:
         "editable": list(EDITABLE),
         "protected": list(PROTECTED),
         "settings_schema": Settings.model_json_schema(),
+        "agent_capabilities": agent_capabilities_payload(),
     }
 
 

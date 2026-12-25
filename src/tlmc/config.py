@@ -8,7 +8,18 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, model_validator
+
+from tlmc.agents.spec import (
+    CODING_AGENTS,
+    LEGACY_CLI_TO_ACCOUNT_PROVIDER,
+    AgentAccountProviderId,
+    AgentProfileSpec,
+    CodingAgentId,
+    ResolvedAgentSpec,
+    agy_model_has_tier_suffix,
+    validate_agent_profile_fields,
+)
 
 
 def repo_root() -> Path:
@@ -21,8 +32,8 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-AGENT_CLIS: tuple[str, ...] = ("zcode", "agy", "codex", "opencode", "mcode", "claudecode")
-AgentCliId = Literal["zcode", "agy", "codex", "opencode", "mcode", "claudecode"]
+AGENT_CLIS: tuple[str, ...] = CODING_AGENTS
+AgentCliId = CodingAgentId
 SelectionPolicy = Literal["earliest_reset_balanced", "most_headroom", "priority_drain"]
 IsolationRole = Literal["triage", "prover", "reviewer"]
 
@@ -33,55 +44,256 @@ DEFAULT_BLOCKED_URLS: tuple[str, ...] = (
 
 
 class RoleAgentSpec(_Strict):
-    cli: AgentCliId
+    """Inline fallback or legacy agent spec supporting both old and decoupled field names."""
+
+    cli: AgentCliId | None = None
+    coding_agent: CodingAgentId | None = None
+    account_provider: AgentAccountProviderId | None = None
     model: str
+    thinking_effort: str | None = None
+    disable_thinking_effort: bool = False
     reasoning_level: str | None = None
     effort: str | None = None
+    accounts: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _normalize_and_validate(self) -> RoleAgentSpec:
+        eff_cli = self.coding_agent or self.cli
+        if eff_cli is None:
+            raise ValueError("either coding_agent or cli is required")
+        self.cli = eff_cli
+        self.coding_agent = eff_cli
+        eff_effort = self.thinking_effort
+        if eff_effort is None:
+            eff_effort = self.effort if self.effort is not None else self.reasoning_level
+        if isinstance(eff_effort, str):
+            eff_effort = eff_effort.strip() or None
+        self.thinking_effort = eff_effort
+        self.accounts = [a.strip() for a in self.accounts if a and a.strip()]
+        if self.model.strip():
+            self.account_provider = validate_agent_profile_fields(
+                coding_agent=eff_cli,
+                account_provider=self.account_provider,
+                model=self.model.strip(),
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+            )
+        elif self.account_provider is None:
+            self.account_provider = LEGACY_CLI_TO_ACCOUNT_PROVIDER[eff_cli]
+        return self
+
+    def to_resolved(self, profile_name: str | None = None) -> ResolvedAgentSpec:
+        assert self.coding_agent is not None and self.account_provider is not None
+        return ResolvedAgentSpec(
+            profile_name=profile_name,
+            coding_agent=self.coding_agent,
+            account_provider=self.account_provider,
+            model=self.model,
+            thinking_effort=self.thinking_effort,
+            disable_thinking_effort=self.disable_thinking_effort,
+            accounts=tuple(self.accounts),
+        )
+
+
+FallbackEntry = str | AgentProfileSpec | RoleAgentSpec
+
+
+def _resolve_fallback_entry(
+    entry: FallbackEntry,
+    profiles: dict[str, AgentProfileSpec],
+    role_name: str,
+) -> ResolvedAgentSpec:
+    if isinstance(entry, str):
+        prof = profiles.get(entry)
+        if prof is None:
+            raise ValueError(f"{role_name}.fallbacks references unknown agent profile {entry!r}")
+        assert prof.account_provider is not None
+        return ResolvedAgentSpec(
+            profile_name=entry,
+            coding_agent=prof.coding_agent,
+            account_provider=prof.account_provider,
+            model=prof.model,
+            thinking_effort=prof.thinking_effort,
+            disable_thinking_effort=prof.disable_thinking_effort,
+            accounts=tuple(prof.accounts),
+        )
+    if isinstance(entry, AgentProfileSpec):
+        assert entry.account_provider is not None
+        return ResolvedAgentSpec(
+            profile_name=None,
+            coding_agent=entry.coding_agent,
+            account_provider=entry.account_provider,
+            model=entry.model,
+            thinking_effort=entry.thinking_effort,
+            disable_thinking_effort=entry.disable_thinking_effort,
+            accounts=tuple(entry.accounts),
+        )
+    return entry.to_resolved()
 
 
 class TriageCfg(_Strict):
     enabled: bool = True
     batch_size: int = Field(50, ge=1, le=200)
+    profile: str | None = None
     cli: AgentCliId = "zcode"
+    account_provider: AgentAccountProviderId | None = None
     model: str = "GLM-5.4"
-    reasoning_level: str = "low"
+    thinking_effort: str | None = None
+    disable_thinking_effort: bool = False
+    reasoning_level: str | None = "low"
     effort: str | None = None
+    accounts: list[str] = Field(default_factory=list)
     selection_policy: SelectionPolicy | None = None
-    fallbacks: list[RoleAgentSpec] = Field(default_factory=list)
+    fallbacks: list[FallbackEntry] = Field(default_factory=list)
+    _profiles_ref: dict[str, AgentProfileSpec] = PrivateAttr(default_factory=dict)
 
-    def chain(self) -> list[RoleAgentSpec]:
-        primary = RoleAgentSpec(cli=self.cli, model=self.model, reasoning_level=self.reasoning_level, effort=self.effort)
-        return [primary, *self.fallbacks]
+    def chain(self, profiles: dict[str, AgentProfileSpec] | None = None) -> list[ResolvedAgentSpec]:
+        prof_map = self._profiles_ref if profiles is None else profiles
+        if self.profile:
+            prof = prof_map.get(self.profile)
+            if prof is None:
+                raise ValueError(f"triage.profile references unknown agent profile {self.profile!r}")
+            assert prof.account_provider is not None
+            primary = ResolvedAgentSpec(
+                profile_name=self.profile,
+                coding_agent=prof.coding_agent,
+                account_provider=prof.account_provider,
+                model=prof.model,
+                thinking_effort=prof.thinking_effort,
+                disable_thinking_effort=prof.disable_thinking_effort,
+                accounts=tuple(prof.accounts),
+            )
+        else:
+            eff_effort = self.thinking_effort if self.thinking_effort is not None else (
+                self.effort if self.effort is not None else self.reasoning_level
+            )
+            eff_provider = validate_agent_profile_fields(
+                coding_agent=self.cli,
+                account_provider=self.account_provider,
+                model=self.model,
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+            )
+            primary = ResolvedAgentSpec(
+                profile_name=None,
+                coding_agent=self.cli,
+                account_provider=eff_provider,
+                model=self.model,
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+                accounts=tuple(self.accounts),
+            )
+        return [primary, *(_resolve_fallback_entry(fb, prof_map, "triage") for fb in self.fallbacks)]
 
 
 class ProverCfg(_Strict):
+    profile: str | None = None
     cli: AgentCliId = "zcode"
+    account_provider: AgentAccountProviderId | None = None
     model: str = "GLM-5.4"
-    reasoning_level: str = "max"
+    thinking_effort: str | None = None
+    disable_thinking_effort: bool = False
+    reasoning_level: str | None = "max"
     effort: str | None = None
+    accounts: list[str] = Field(default_factory=list)
     timeout_hours: float = Field(48, gt=0)
     session_db_per_task: bool = False
     selection_policy: SelectionPolicy | None = None
-    fallbacks: list[RoleAgentSpec] = Field(default_factory=list)
+    fallbacks: list[FallbackEntry] = Field(default_factory=list)
+    _profiles_ref: dict[str, AgentProfileSpec] = PrivateAttr(default_factory=dict)
 
-    def chain(self) -> list[RoleAgentSpec]:
-        primary = RoleAgentSpec(cli=self.cli, model=self.model, reasoning_level=self.reasoning_level, effort=self.effort)
-        return [primary, *self.fallbacks]
+    def chain(self, profiles: dict[str, AgentProfileSpec] | None = None) -> list[ResolvedAgentSpec]:
+        prof_map = self._profiles_ref if profiles is None else profiles
+        if self.profile:
+            prof = prof_map.get(self.profile)
+            if prof is None:
+                raise ValueError(f"prover.profile references unknown agent profile {self.profile!r}")
+            assert prof.account_provider is not None
+            primary = ResolvedAgentSpec(
+                profile_name=self.profile,
+                coding_agent=prof.coding_agent,
+                account_provider=prof.account_provider,
+                model=prof.model,
+                thinking_effort=prof.thinking_effort,
+                disable_thinking_effort=prof.disable_thinking_effort,
+                accounts=tuple(prof.accounts),
+            )
+        else:
+            eff_effort = self.thinking_effort if self.thinking_effort is not None else (
+                self.effort if self.effort is not None else self.reasoning_level
+            )
+            eff_provider = validate_agent_profile_fields(
+                coding_agent=self.cli,
+                account_provider=self.account_provider,
+                model=self.model,
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+            )
+            primary = ResolvedAgentSpec(
+                profile_name=None,
+                coding_agent=self.cli,
+                account_provider=eff_provider,
+                model=self.model,
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+                accounts=tuple(self.accounts),
+            )
+        return [primary, *(_resolve_fallback_entry(fb, prof_map, "prover") for fb in self.fallbacks)]
 
 
 class ReviewerCfg(_Strict):
+    profile: str | None = None
     cli: AgentCliId = "agy"
+    account_provider: AgentAccountProviderId | None = None
     model: str = "gemini-4-carbon-high"
+    thinking_effort: str | None = None
+    disable_thinking_effort: bool = False
     effort: str | None = None  # Carbon tier is part of the model id; agy rejects --effort with it (spike S4)
     reasoning_level: str | None = None
+    accounts: list[str] = Field(default_factory=list)
     timeout_hours: float = Field(6, gt=0)
     isolated_project: bool = True
     selection_policy: SelectionPolicy | None = None
-    fallbacks: list[RoleAgentSpec] = Field(default_factory=list)
+    fallbacks: list[FallbackEntry] = Field(default_factory=list)
+    _profiles_ref: dict[str, AgentProfileSpec] = PrivateAttr(default_factory=dict)
 
-    def chain(self) -> list[RoleAgentSpec]:
-        primary = RoleAgentSpec(cli=self.cli, model=self.model, reasoning_level=self.reasoning_level, effort=self.effort)
-        return [primary, *self.fallbacks]
+    def chain(self, profiles: dict[str, AgentProfileSpec] | None = None) -> list[ResolvedAgentSpec]:
+        prof_map = self._profiles_ref if profiles is None else profiles
+        if self.profile:
+            prof = prof_map.get(self.profile)
+            if prof is None:
+                raise ValueError(f"reviewer.profile references unknown agent profile {self.profile!r}")
+            assert prof.account_provider is not None
+            primary = ResolvedAgentSpec(
+                profile_name=self.profile,
+                coding_agent=prof.coding_agent,
+                account_provider=prof.account_provider,
+                model=prof.model,
+                thinking_effort=prof.thinking_effort,
+                disable_thinking_effort=prof.disable_thinking_effort,
+                accounts=tuple(prof.accounts),
+            )
+        else:
+            eff_effort = self.thinking_effort if self.thinking_effort is not None else (
+                self.effort if self.effort is not None else self.reasoning_level
+            )
+            eff_provider = validate_agent_profile_fields(
+                coding_agent=self.cli,
+                account_provider=self.account_provider,
+                model=self.model,
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+            )
+            primary = ResolvedAgentSpec(
+                profile_name=None,
+                coding_agent=self.cli,
+                account_provider=eff_provider,
+                model=self.model,
+                thinking_effort=eff_effort,
+                disable_thinking_effort=self.disable_thinking_effort,
+                accounts=tuple(self.accounts),
+            )
+        return [primary, *(_resolve_fallback_entry(fb, prof_map, "reviewer") for fb in self.fallbacks)]
 
 
 class ReviewCfg(_Strict):
@@ -200,6 +412,7 @@ class Settings(_Strict):
     github_id: str
     fork_repo: str
     upstream_repo: str
+    agent_profiles: dict[str, AgentProfileSpec] = Field(default_factory=dict)
     triage: TriageCfg = TriageCfg()
     prover: ProverCfg = ProverCfg()
     reviewer: ReviewerCfg = ReviewerCfg()
@@ -213,6 +426,31 @@ class Settings(_Strict):
     accounts: AccountsCfg = AccountsCfg()
     isolation: IsolationCfg = IsolationCfg()
     control: ControlCfg = ControlCfg()
+
+    @model_validator(mode="after")
+    def _validate_and_sync_profiles(self) -> Settings:
+        for role_name in ("triage", "prover", "reviewer"):
+            role_cfg = getattr(self, role_name)
+            role_cfg._profiles_ref = self.agent_profiles
+            chain = role_cfg.chain(self.agent_profiles)
+            if role_cfg.profile and chain:
+                primary = chain[0]
+                role_cfg.cli = primary.coding_agent
+                role_cfg.account_provider = primary.account_provider
+                role_cfg.model = primary.model
+                role_cfg.thinking_effort = primary.thinking_effort
+                role_cfg.disable_thinking_effort = primary.disable_thinking_effort
+                role_cfg.accounts = list(primary.accounts)
+                if primary.coding_agent == "zcode":
+                    role_cfg.reasoning_level = primary.thinking_effort
+                else:
+                    role_cfg.effort = primary.thinking_effort
+        return self
+
+    def resolve_chain(self, role: Literal["triage", "prover", "reviewer"]) -> list[ResolvedAgentSpec]:
+        """Resolve a role's primary AgentProfile + fallbacks into concrete ResolvedAgentSpec entries."""
+        role_cfg = getattr(self, role)
+        return role_cfg.chain(self.agent_profiles)
 
     def effective_blocked_urls(self) -> list[str]:
         """Return deduplicated network blocklist entries including configured repos when enabled."""
