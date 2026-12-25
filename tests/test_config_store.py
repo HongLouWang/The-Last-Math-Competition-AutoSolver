@@ -40,15 +40,21 @@ def test_unknown_and_protected_paths(cfg: Path):
         cs.apply_patch(None, {"nope.thing": 1}, "session-1", path=cfg)
     assert exc.value.code == "not_editable"
 
-    out = cs.apply_patch(None, {"dry_run": False}, "session-1", confirm=True, reason="going live", path=cfg)
-    assert out["changed"]["dry_run"] == [True, False]
+    out_dry = cs.apply_patch(None, {"dry_run": False}, "session-1", path=cfg)
+    assert out_dry["changed"]["dry_run"] == [True, False]
     assert json.loads(cfg.read_text(encoding="utf-8"))["dry_run"] is False
+
+    out = cs.apply_patch(None, {"isolation.enabled": False}, "session-1", confirm=True, reason="disable sandbox", path=cfg)
+    assert out["changed"]["isolation.enabled"] == [True, False]
+    assert json.loads(cfg.read_text(encoding="utf-8"))["isolation"]["enabled"] is False
 
 
 def test_schema_and_read(cfg: Path):
     s = cs.schema()
     assert "max_parallel" in s["editable"]
-    assert "dry_run" in s["protected"]
+    assert "dry_run" in s["editable"]
+    assert "dry_run" not in s["protected"]
+    assert "isolation." in s["protected"]
     assert "properties" in s["settings_schema"]
     assert cs.read(cfg)["max_parallel"] == 4
 

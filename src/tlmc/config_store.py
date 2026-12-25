@@ -19,6 +19,7 @@ EDITABLE: tuple[str, ...] = (
     "max_parallel",
     "adaptive_concurrency",
     "pause",
+    "dry_run",
     "triage.",
     "prover.",
     "reviewer.",
@@ -36,7 +37,6 @@ EDITABLE: tuple[str, ...] = (
 )
 
 PROTECTED: tuple[str, ...] = (
-    "dry_run",
     "isolation.",
     "github_id",
     "fork_repo",

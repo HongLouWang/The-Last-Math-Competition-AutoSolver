@@ -97,12 +97,14 @@ def test_config_and_pause_over_redis_channel(tmp_path: Path):
         assert cur["max_parallel"] == 4
         assert "control_hmac_key" not in json.dumps(cur)
 
-        patched = client.call("config.patch", {"patch": {"max_parallel": 6}}, actor="session-1", timeout_s=2)
+        patched = client.call("config.patch", {"patch": {"max_parallel": 6, "dry_run": False}}, actor="session-1", timeout_s=2)
         assert patched["changed"]["max_parallel"] == [4, 6]
+        assert patched["changed"]["dry_run"] == [True, False]
         assert load_settings(cfg_path).max_parallel == 6
+        assert load_settings(cfg_path).dry_run is False
 
         with pytest.raises(ControlCallError) as exc:
-            client.call("config.patch", {"patch": {"dry_run": False}}, actor="session-1", timeout_s=2)
+            client.call("config.patch", {"patch": {"isolation.enabled": False}}, actor="session-1", timeout_s=2)
         assert exc.value.status == 400 and exc.value.code == "confirm_required"
 
         p_out = client.call("pause.set", {"level": "drain"}, actor="session-1", timeout_s=2)

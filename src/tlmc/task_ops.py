@@ -7,12 +7,26 @@ from typing import Any
 
 from sqlalchemy import select
 
+from tlmc.config import load_settings
 from tlmc.db.models import Account, Task
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope
 from tlmc.states import TaskState
 
 RESUMABLE_STATES = (TaskState.PAUSED_QUOTA, TaskState.PAUSED_MANUAL, TaskState.CRASHED)
+
+
+def _current_settings(ctx):
+    fn = getattr(ctx, "settings_fn", None)
+    if callable(fn):
+        return fn()
+    cfg_path = getattr(ctx, "config_path", None)
+    if cfg_path is not None:
+        return load_settings(cfg_path)
+    try:
+        return load_settings()
+    except FileNotFoundError:
+        return ctx.settings
 
 
 def approve_submission(ctx, spawner, task_id: uuid.UUID) -> str:
@@ -30,7 +44,7 @@ def approve_submission(ctx, spawner, task_id: uuid.UUID) -> str:
         t.submit_approved = True
         t.resume_after = None
 
-    settings = ctx.settings
+    settings = _current_settings(ctx)
     if settings.dry_run:
         return "dry_run"
     if ctx.redis_state.is_alive(str(task_id)):
