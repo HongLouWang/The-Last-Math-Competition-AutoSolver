@@ -238,6 +238,21 @@ def test_accounts_get_enable_disable_set_limits(acct_ctx):
     assert upd["account"]["five_hour_min"] == 0.2
     assert upd["account"]["weekly_token_limit"] == 200000
 
+    # Setting token/request caps to 0 normalizes to None (unlimited)
+    upd_zero = ACTIONS["accounts.set_limits"].handler(
+        acct_ctx,
+        ACTIONS["accounts.set_limits"].model(
+            name="glm-1",
+            daily_token_limit=0,
+            weekly_token_limit=0,
+            daily_request_limit=0,
+        ),
+        "session-1",
+    )
+    assert upd_zero["account"]["daily_token_limit"] is None
+    assert upd_zero["account"]["weekly_token_limit"] is None
+    assert upd_zero["account"]["daily_request_limit"] is None
+
     with session_scope(acct_ctx.engine) as s:
         ev_types = [e.type for e in s.scalars(select(Event).order_by(Event.id))]
     assert "ctl_accounts_disable" in ev_types

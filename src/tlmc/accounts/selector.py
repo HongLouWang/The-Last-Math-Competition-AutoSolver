@@ -76,19 +76,19 @@ def rank_candidates(
         # Layer 4: Local daily/weekly token & request caps
         d_tok, w_tok, d_req = cand.usage
         local_headrooms: list[float] = []
-        if acct.daily_token_limit is not None:
+        if acct.daily_token_limit is not None and acct.daily_token_limit > 0:
             if d_tok >= acct.daily_token_limit:
                 reasons.append(f"{acct.name}: daily token cap {acct.daily_token_limit} reached")
                 resumes.append(_next_day_utc(now))
                 continue
             local_headrooms.append(1.0 - d_tok / max(1, acct.daily_token_limit))
-        if acct.weekly_token_limit is not None:
+        if acct.weekly_token_limit is not None and acct.weekly_token_limit > 0:
             if w_tok >= acct.weekly_token_limit:
                 reasons.append(f"{acct.name}: weekly token cap {acct.weekly_token_limit} reached")
                 resumes.append(_next_week_utc(now))
                 continue
             local_headrooms.append(1.0 - w_tok / max(1, acct.weekly_token_limit))
-        if acct.daily_request_limit is not None:
+        if acct.daily_request_limit is not None and acct.daily_request_limit > 0:
             if d_req >= acct.daily_request_limit:
                 reasons.append(f"{acct.name}: daily request cap {acct.daily_request_limit} reached")
                 resumes.append(_next_day_utc(now))

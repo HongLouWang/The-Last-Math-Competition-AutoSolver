@@ -828,7 +828,10 @@ def handle_accounts_set_limits(ctx: Any, body: AccountSetLimitsBody, actor: str)
             "daily_request_limit",
         ):
             if nullable_field in fields_set:
-                setattr(a, nullable_field, getattr(body, nullable_field))
+                val = getattr(body, nullable_field)
+                if nullable_field in ("daily_token_limit", "weekly_token_limit", "daily_request_limit") and val == 0:
+                    val = None
+                setattr(a, nullable_field, val)
 
         add_event(
             s,
