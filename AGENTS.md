@@ -10,7 +10,7 @@ Threat model & safety boundaries: `docs/threat-model.md`.
 
 ## Conventions
 
-- Repository content (code, comments, docstrings, commit messages, PRs, issues, docs) is written in **English**.
+- Repository content (code, comments, docstrings, commit messages, PRs, issues, primary docs) is written in **English**. User-facing Simplified Chinese translations (`*.zh-CN.md`) may be maintained alongside their English counterparts.
 - **Never commit secrets or machine-specific data**: tokens, passwords, private hostnames or IPs,
   absolute home-directory paths. Secrets live only in `SK/sk.json` (git-ignored) or environment
   variables; copy `SK/sk.json.example` and `config.example.json` to start.
@@ -41,13 +41,15 @@ Services run under supervisord (`docker/supervisord.conf`, symlinked at `deploy/
 | scheduler | `tlmc run scheduler` | Single instance (Redis lock). Checks pause flags and quota/health slots, syncs upstream, claims problems, launches one worker per task |
 | resumer | `tlmc run resumer` | Every 60 s: restarts crashed tasks, resumes `PAUSED_QUOTA` / `PAUSED_MANUAL` tasks, retries pending submissions |
 | pr-tracker | `tlmc run pr-tracker` | Polls submitted PRs; calls `src/tlmc/hooks.py` when merged or closed |
+| pr-rework | `tlmc run pr-rework` | Detects rejected PRs, summarizes actionable feedback, and spawns rework tasks |
+| control | `tlmc run control` | Handles signed Redis Streams RPC (`tlmc:ctl:*`) for Dashboard / Terminal clients |
 | archiver | `tlmc run archiver` | Consumes `tlmc:archive:queue`, archives agent context and builds the full-text index |
 | worker | `tlmc worker <task_id>` | One task state machine: prover → deterministic checks → reviewer → submit |
 | triage | `tlmc triage-batch` | Cheap batch assessment of problems into `problems.triage_score` |
 
-Useful commands: `tlmc status`, `tlmc quota`, `tlmc pause drain|stop|none`, `tlmc task show <task>`,
+Useful commands: `tlmc status`, `tlmc quota`, `tlmc pause drain|stop|none`, `tlmc task show|start <id>`,
 `tlmc problem show|reset <id>`, `tlmc submit <task>` (approve a submission when `submit.mode = "manual"`),
-`tlmc init`, `tlmc doctor`, `tlmc demo`,
+`tlmc rework status|unlock`, `tlmc control call`, `tlmc init`, `tlmc doctor`, `tlmc demo`,
 `supervisorctl -c docker/supervisord.conf status|restart tlmc:*` (restarting services does not kill running workers).
 
 ## Data locations
@@ -81,7 +83,8 @@ The reviewer sandbox contains no prover memory, transcripts, `result.json`, or `
 
 ## Multi-account manager
 
-Pools ZCode (`zcode`), Antigravity (`agy`), Codex (`codex`) and GitHub (`github`) accounts with AES-256-GCM
+Pools ZCode (`zcode`), Antigravity (`agy`), Codex (`codex`), OpenCode (`opencode`), MiniMax Code (`mcode`),
+Claude Code (`claudecode`), and GitHub (`github`) accounts with AES-256-GCM
 credential encryption (master key in `SK/sk.json` → `account_master_key` or `TLMC_ACCOUNT_MASTER_KEY`),
 per-account `0700` sandboxes and quota-aware routing. With an empty `tlmc.accounts` table the system falls back to
 single-account mode. Commands: `tlmc account import-ambient|login|list|show|refresh|set-limits|enable|disable|remove`,

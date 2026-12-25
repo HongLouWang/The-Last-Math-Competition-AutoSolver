@@ -107,8 +107,8 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 ## Running Against Real Conjectures
 
 1. Fork [RSI-Labs/The-Last-Math-Competition](https://github.com/RSI-Labs/The-Last-Math-Competition) and set `github_id` and `fork_repo` in `config.json`.
-2. Provide credentials via `SK/sk.json` (mode `0600`, git-ignored) or environment variables (`TLMC_PG_URL`, `TLMC_REDIS_URL`, `TLMC_GITHUB_TOKEN`, `TLMC_ZAI_OAUTH_TOKEN`, `TLMC_ACCOUNT_MASTER_KEY`). Environment variables always take precedence over `SK/sk.json`.
-3. Install and authenticate the agent CLI(s) configured in `config.json` (`zcode`, `agy`, and/or `codex`), then verify with `tlmc doctor`.
+2. Provide credentials via `SK/sk.json` (mode `0600`, git-ignored) or environment variables (`TLMC_PG_URL`, `TLMC_REDIS_URL`, `TLMC_GITHUB_TOKEN`, `TLMC_ZAI_OAUTH_TOKEN`, `TLMC_ACCOUNT_MASTER_KEY`, `TLMC_CONTROL_HMAC_KEY`). Environment variables always take precedence over `SK/sk.json`.
+3. Install and authenticate the agent CLI(s) configured in `config.json` (`zcode`, `agy`, `codex`, `opencode`, `mcode`, and/or `claudecode`), then verify with `tlmc doctor`.
 4. Sync upstream conjectures and inspect status:
    ```bash
    tlmc sync
@@ -127,11 +127,21 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 ---
 
+## Companion Clients (Optional Submodules)
+
+Initialize optional monitoring & control clients with `git submodule update --init --recursive`:
+
+- **[Dashboard Server](The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.md)** — Django + Uvicorn (ASGI) API server communicating with AutoSolver over the signed Redis Streams control channel (`tlmc:ctl:*`).
+- **[Dashboard Frontend](The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/README.md)** — React + TypeScript + Vite web UI with bilingual (`en`/`zh`) support, dark/light themes, and zero-CDN self-hosted assets.
+- **[Terminal TUI](The-Last-Math-Competition-AutoSolver-Terminal/README.md)** — Cross-platform Python Rich + Textual terminal client with full web dashboard parity, native OS keyring storage, and standalone executables.
+
+---
+
 ## Documentation
 
-- [Operations & Multi-Account Manager](docs/operations.md) — Docker deployment, supervisord control, environment variables, and optional multi-account pooling.
-- [Threat Model & Safety](docs/threat-model.md) — Prompt injection boundaries, sandbox isolation, and submission safeguards.
-- [Design Specifications](docs/design/) — Core pipeline architecture and multi-account manager design docs.
+- [Operations & Multi-Account Manager](docs/operations.md) ([中文](docs/operations.zh-CN.md)) — Docker deployment, supervisord control, environment variables, PR rework, Redis control channel, and optional multi-account pooling.
+- [Threat Model & Safety](docs/threat-model.md) ([中文](docs/threat-model.zh-CN.md)) — Prompt injection boundaries, sandbox isolation, and submission safeguards.
+- [Design Specifications](docs/design/) — Core pipeline architecture, multi-account manager, PR rework, and Dashboard v2 design docs.
 - [Developer & Agent Guide](AGENTS.md) — Conventions, process layout, and test commands.
 
 ---

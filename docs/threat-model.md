@@ -1,5 +1,7 @@
 # Threat Model & Safety Boundaries
 
+[中文版](./threat-model.zh-CN.md)
+
 `tlmc` orchestrates autonomous AI agents that read untrusted upstream text, write Lean 4 and LaTeX
 code, and execute build tools. Run it with container isolation and least privilege.
 

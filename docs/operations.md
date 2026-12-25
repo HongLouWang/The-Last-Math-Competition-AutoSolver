@@ -1,5 +1,7 @@
 # Operations & Deployment Guide
 
+[中文版](./operations.zh-CN.md)
+
 This guide covers containerized deployment, configuration via environment variables, service management,
 and the optional multi-account manager.
 
@@ -29,6 +31,7 @@ Database & Redis resolution order:
 | `TLMC_GITHUB_TOKEN` | GitHub PAT for `gh` / mirror push | `SK/sk.json:github_token` (or ambient `gh auth`) |
 | `TLMC_ZAI_OAUTH_TOKEN` | Z.ai quota token (alias: `ZAI_API_KEY`) | `SK/sk.json:zai_oauth_token` / `ZAI_API_KEY` |
 | `TLMC_ACCOUNT_MASTER_KEY` | 256-bit URL-safe base64 key for `tlmc.accounts` encryption | `SK/sk.json:account_master_key` |
+| `TLMC_CONTROL_HMAC_KEY` | 64-hex shared HMAC-SHA256 key for the Redis control channel (`tlmc:ctl:*`) | `SK/sk.json:control_hmac_key` |
 | `TLMC_AUTO_MIGRATE` | Run `tlmc db upgrade` on container boot (`1` / `0`) | `1` |
 | `TLMC_AUTOSTART` | Start supervisord daemons on container boot (`1` / `0`) | `0` (also enabled if `$TLMC_VAR_DIR/autostart` exists) |
 
@@ -57,7 +60,9 @@ docker compose run --rm app tlmc demo --real-toolchain
 
 If optional Dashboard submodules are checked out (`git submodule update --init --recursive`), add
 `-f docker/compose.dashboard.yaml` (or pass `--with-dashboard` to `./scripts/deploy.sh`) to start the
-Dashboard Backend (`127.0.0.1:8011`) and Frontend (`127.0.0.1:8012`) alongside the stack.
+Dashboard Backend (`127.0.0.1:8011`) and Frontend (`127.0.0.1:8012`) alongside the stack. You can also
+connect to the Dashboard Backend using the cross-platform
+[Terminal TUI client](../The-Last-Math-Competition-AutoSolver-Terminal/README.md).
 
 ### 2.2 Mode B: Standalone PostgreSQL & Redis (`docker/infra/compose.yaml`)
 
@@ -92,7 +97,7 @@ docker compose --env-file .env -f docker/compose.app.yaml -f docker/compose.conf
 ### Mounting Agent CLIs & Config
 
 The open-source container image intentionally does not bundle proprietary third-party agent CLIs
-(`zcode`, `agy`, `codex`). To run real tasks, mount your `config.json`, `SK/sk.json` (`0600`), and
+(`zcode`, `agy`, `codex`, `opencode`, `mcode`, `claudecode`). To run real tasks, mount your `config.json`, `SK/sk.json` (`0600`), and
 any required CLI binaries/auth directories via a local `compose.override.yaml` (git-ignored).
 
 ### Service Control (supervisord)
@@ -104,6 +109,8 @@ compatibility symlink):
 - `scheduler`: checks pause flags and quota slots, syncs upstream, claims problems, spawns workers.
 - `resumer`: restarts crashed tasks, resumes `PAUSED_QUOTA` / `PAUSED_MANUAL` tasks, retries pending submissions.
 - `pr-tracker`: polls submitted PRs and runs hooks on merge/close.
+- `pr-rework`: detects rejected PRs, summarizes feedback, and spawns rework tasks (see Section 4.1).
+- `control`: serves signed Redis Streams RPC requests for the Dashboard / Terminal clients (see Section 4.2).
 - `archiver`: consumes `tlmc:archive:queue` and builds the full-text `agent_steps` index.
 
 ```bash
@@ -121,7 +128,7 @@ docker compose exec app supervisorctl -c docker/supervisord.conf restart tlmc:*
 ## 3. Advanced: Multi-Account Pool
 
 > **Compliance Notice:** Before pooling multiple accounts for any third-party service (`zcode`, `agy`,
-> `codex`, `github`), verify that your usage complies with that provider's Terms of Service.
+> `codex`, `opencode`, `mcode`, `claudecode`, `github`), verify that your usage complies with that provider's Terms of Service.
 > This feature is strictly optional: when the `tlmc.accounts` table is empty, `tlmc` runs in
 > single-account mode.
 
@@ -150,6 +157,18 @@ tlmc account login agy --name agy-1 --roles reviewer --priority 20
 # Codex (device-code OAuth or OpenAI API key)
 tlmc account login codex --name codex-1 --roles triage,prover,reviewer --priority 10
 printf '%s\n' "$OPENAI_API_KEY" | tlmc account login codex --name codex-api-1 --api-key-stdin
+
+# OpenCode (interactive OAuth or API key)
+tlmc account login opencode --name opencode-1 --roles triage,prover,reviewer --priority 20
+printf '%s\n' "$OPENCODE_API_KEY" | tlmc account login opencode --name opencode-api-1 --api-key-stdin
+
+# MiniMax Code (`mcode`, interactive OAuth or API key)
+tlmc account login mcode --name mcode-1 --roles triage,prover,reviewer --priority 20
+printf '%s\n' "$MINIMAX_API_KEY" | tlmc account login mcode --name mcode-api-1 --api-key-stdin
+
+# Claude Code (`claudecode`, interactive OAuth or Anthropic API key)
+tlmc account login claudecode --name claude-1 --roles triage,prover,reviewer --priority 20
+printf '%s\n' "$ANTHROPIC_API_KEY" | tlmc account login claudecode --name claude-api-1 --api-key-stdin
 
 # GitHub (sync-only by default unless --fork-repo is provided)
 tlmc account login github --name gh-sync --github-id <your-id> --roles sync

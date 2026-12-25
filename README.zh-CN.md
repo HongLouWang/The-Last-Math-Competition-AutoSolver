@@ -9,14 +9,41 @@
 
 ---
 
-## 核心流水线
+## 核心架构
 
 每道猜想由独立的任务 Worker 状态机驱动：
 
-1. **Prover（证明者）**：在独立工作区中编写 Lean 4 证明与 LaTeX 报告。
-2. **Deterministic Checker（确定性校验，零模型额度消耗）**：扫描禁用关键字（`sorry`、`admit`、`native_decide`、自定义 `axiom`、`unsafe`、`implemented_by`、`extern`、`opaque`）、执行 `lake build`、`#print axioms` 审计、`latexmk -pdf` 编译以及目录与体积检查；任何失败直接打回 Prover 进入下一轮。
-3. **Isolated Reviewer（独立评审）**：在全新的评审沙箱中运行，物理剥离 Prover 的会话记忆、`result.json` 与 `tlmc ctx`，且默认强制使用与 Prover 不同的模型提供商（`review.require_distinct_provider: true`）。
-4. **READY_TO_SUBMIT（人工审批门禁）**：评审通过后停在待提交状态，等待人工检查后通过 `tlmc submit <task_id>` 放行。
+```
+Upstream Mirror ──▶ Scheduler ──▶ Worker (按任务隔离)
+                                    │
+                                    ▼
+                        1. Prover (Lean 4 + LaTeX)
+                                    │
+                                    ▼
+                        2. Deterministic Checker
+                           (禁用词扫描、`lake build`、
+                            `#print axioms`、`latexmk`、目录检查)
+                                    │
+                       ┌────────────┴────────────┐
+                     fail                       pass
+                       │                         │
+                       ▼                         ▼
+                   进入下一轮          3. Isolated Reviewer
+                 (附带失败反馈)       (全新沙箱，无 Prover 记忆，
+                       ▲               默认跨模型提供商)
+                       │                         │
+                       └──── reject ─────────────┤
+                                               accept
+                                                 │
+                                                 ▼
+                                      4. READY_TO_SUBMIT
+                                    (手动 `tlmc submit` 审批门禁)
+```
+
+关键设计决策：
+- **AI 评审前的确定性门禁**：本地直接拦截 `sorry`、`admit`、`native_decide`、自定义 `axiom`、`unsafe`、`implemented_by`、`extern`、`opaque`、构建失败、额外公理或 LaTeX 编译错误，不消耗评审模型额度。
+- **独立评审沙箱**：`var/reviews/<task>/round-<n>/` 物理剥离 Prover 记忆、会话记录、`result.json` 与 `tlmc ctx`，且默认强制使用与 Prover 不同的模型提供商（`review.require_distinct_provider: true`）。
+- **崩溃可恢复状态机**：持久化状态存放在 PostgreSQL（通过 Alembic 管理 `tlmc` schema）；心跳、锁、构建信号量与账号租约存放在 Redis。
 
 ---
 
@@ -49,9 +76,11 @@ docker compose run --rm app tlmc demo --real-toolchain
   --redis-url "redis://:CHANGE_ME@127.0.0.1:6379/0"
 ```
 
-你也可以通过 `.env`（参考 `.env.example`）、`TLMC_PG_URL` / `TLMC_REDIS_URL`、分段环境变量（`TLMC_PG_HOST` / `TLMC_REDIS_HOST` 等）或 `SK/sk.json`（`tlmc init --pg-url ... --redis-url ...`）自由配置连接。详见 [运维与多账号管理手册](docs/operations.md)。
+你也可以通过 `.env`（参考 `.env.example`）、`TLMC_PG_URL` / `TLMC_REDIS_URL`、分段环境变量（`TLMC_PG_HOST` / `TLMC_REDIS_HOST` 等）或 `SK/sk.json`（`tlmc init --pg-url ... --redis-url ...`）自由配置连接。详见 [运维与多账号管理手册](docs/operations.zh-CN.md)。
 
 ### 方式 B：本地 Python 3.12+（快速模式）
+
+需要 Python 3.12+、可访问的 PostgreSQL 实例以及 Redis：
 
 ```bash
 python3.12 -m venv .venv
@@ -60,7 +89,7 @@ python3.12 -m venv .venv
 # 生成安全默认配置 config.json、SK/sk.json (0600) 与 var/ 目录
 .venv/bin/tlmc init --github-id your-github-id
 
-# 通过环境变量注入数据库连接（优先级高于 SK/sk.json）
+# 修改 SK/sk.json 或通过环境变量注入数据库连接（优先级高于 SK/sk.json）
 export TLMC_PG_URL="postgresql://tlmc:tlmc@127.0.0.1:5432/tlmc"
 export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
@@ -74,14 +103,19 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 ## 接入真实猜想运行
 
 1. Fork [RSI-Labs/The-Last-Math-Competition](https://github.com/RSI-Labs/The-Last-Math-Competition)，在 `config.json` 中填写 `github_id` 与 `fork_repo`。
-2. 在 `SK/sk.json`（权限 `0600`，已被 git 忽略）或环境变量（`TLMC_PG_URL`、`TLMC_REDIS_URL`、`TLMC_GITHUB_TOKEN`、`TLMC_ZAI_OAUTH_TOKEN`、`TLMC_ACCOUNT_MASTER_KEY`）中配置凭据。
-3. 安装并登录 `config.json` 中配置的 Agent CLI（`zcode` / `agy` / `codex`），运行 `tlmc doctor` 确认就绪。
-4. 同步题库并启动后台服务（容器默认不自动消费额度，需手动创建 `var/autostart` 开启）：
+2. 在 `SK/sk.json`（权限 `0600`，已被 git 忽略）或环境变量（`TLMC_PG_URL`、`TLMC_REDIS_URL`、`TLMC_GITHUB_TOKEN`、`TLMC_ZAI_OAUTH_TOKEN`、`TLMC_ACCOUNT_MASTER_KEY`、`TLMC_CONTROL_HMAC_KEY`）中配置凭据。环境变量优先级始终高于 `SK/sk.json`。
+3. 安装并登录 `config.json` 中配置的 Agent CLI（`zcode`、`agy`、`codex`、`opencode`、`mcode` 和/或 `claudecode`），运行 `tlmc doctor` 确认就绪。
+4. 同步上游猜想并查看状态：
    ```bash
    tlmc sync
-   touch var/autostart && docker compose up -d
+   tlmc status
    ```
-5. 任务到达 `READY_TO_SUBMIT` 后，检查 `var/runs/<problem>/<task>/submission/` 中的证明与 `report.pdf`，确认无误后手动批准提交：
+5. 启动后台服务（安全锁机制：除非 `var/autostart` 文件存在，否则后台守护进程不会自动启动）：
+   ```bash
+   touch var/autostart
+   docker compose up -d
+   ```
+6. 任务到达 `READY_TO_SUBMIT` 后，检查 `var/runs/<problem>/<task>/submission/` 中的 Lean 证明与 `report.pdf`，确认无误后手动批准提交：
    ```bash
    tlmc task show <task_id>
    tlmc submit <task_id>
@@ -89,9 +123,29 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 ---
 
+## 伴生客户端（可选子模块）
+
+使用 `git submodule update --init --recursive` 初始化可选的监控与控制客户端：
+
+- **[Dashboard Server](The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.zh-CN.md)** — 基于 Django + Uvicorn (ASGI) 的 API 服务端，通过签名 Redis Streams 控制通道（`tlmc:ctl:*`）与 AutoSolver 通信。
+- **[Dashboard Frontend](The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/README.zh-CN.md)** — 基于 React + TypeScript + Vite 的 Web 前端，内置中英双语（`en`/`zh`）、深浅主题与零外部 CDN 自托管静态资源。
+- **[Terminal TUI](The-Last-Math-Competition-AutoSolver-Terminal/README.zh-CN.md)** — 跨平台 Python Rich + Textual 终端客户端，与 Web Dashboard 功能完全对齐，支持系统原生凭据库与独立可执行文件。
+
+---
+
 ## 进阶文档
 
-- [运维与多账号管理手册 (English)](docs/operations.md)
-- [威胁模型与安全边界 (English)](docs/threat-model.md)
-- [架构设计文档 (English)](docs/design/)
-- [开发者与 Agent 指南 (English)](AGENTS.md)
+- [运维与多账号管理手册](docs/operations.zh-CN.md)（[English](docs/operations.md)）— Docker 部署拓扑、supervisord 控制、环境变量、PR 返工、Redis 控制通道及可选多账号池。
+- [威胁模型与安全边界](docs/threat-model.zh-CN.md)（[English](docs/threat-model.md)）— 提示词注入防线、沙箱隔离与提交门禁。
+- [架构设计文档 (English)](docs/design/) — 核心流水线、多账号管理、PR 返工与 Dashboard v2 设计规格。
+- [开发者与 Agent 指南 (English)](AGENTS.md) — 仓库约定、进程布局与测试命令。
+
+---
+
+## 本地开发与测试
+
+```bash
+.venv/bin/pytest                                                   # 单元测试（无需 Postgres / 网络）
+TLMC_TEST_PG_URL=postgresql://... .venv/bin/pytest -m integration  # 集成测试
+.venv/bin/ruff check src tests                                     # 代码检查
+```
