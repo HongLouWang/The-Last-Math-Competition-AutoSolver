@@ -122,7 +122,7 @@ def run_triage_batch(
     active_runner = runner
     if managed:
         lease, reason, _ = account_pool.acquire_agent(
-            "triage", settings.triage.chain(), policy=settings.triage.selection_policy
+            "triage", settings.resolve_chain("triage"), policy=settings.triage.selection_policy
         )
         if lease is None:
             log.info("skipping triage batch (no account available: %s)", reason)
@@ -148,14 +148,32 @@ def run_triage_batch(
                 reset_at=res.reset_at if res else None,
                 tokens_used=toks,
             )
+    t_primary = settings.resolve_chain("triage")[0]
     with session_scope(engine) as s:
-        run = AgentRun(task_id=None, round_n=None, account_id=lease.account.id if lease else None,
-                       agent=res.agent, role="triage", session_id=res.session_id,
-                       command=res.command, cwd=str(ws), exit_code=res.exit_code,
-                       timed_out=res.failure == FailureKind.timeout, failure_kind=res.failure,
-                       failure_code=res.failure_code, input_tokens=res.input_tokens, output_tokens=res.output_tokens,
-                       cache_hit_tokens=res.cache_hit_tokens, cache_miss_tokens=res.cache_miss_tokens,
-                       started_at=res.started_at, ended_at=res.ended_at)
+        run = AgentRun(
+            task_id=None,
+            round_n=None,
+            account_id=lease.account.id if lease else None,
+            account_provider=lease.provider if lease else t_primary.account_provider,
+            agent=res.agent,
+            agent_profile=lease.agent_profile if lease else t_primary.profile_name,
+            model=lease.model if lease else t_primary.model,
+            thinking_effort=lease.thinking_effort if lease else t_primary.thinking_effort,
+            role="triage",
+            session_id=res.session_id,
+            command=res.command,
+            cwd=str(ws),
+            exit_code=res.exit_code,
+            timed_out=res.failure == FailureKind.timeout,
+            failure_kind=res.failure,
+            failure_code=res.failure_code,
+            input_tokens=res.input_tokens,
+            output_tokens=res.output_tokens,
+            cache_hit_tokens=res.cache_hit_tokens,
+            cache_miss_tokens=res.cache_miss_tokens,
+            started_at=res.started_at,
+            ended_at=res.ended_at,
+        )
         s.add(run)
         s.flush()
         run_id = run.id

@@ -104,8 +104,11 @@ def rebind_task_account(
         prev_provider = t.prover_provider
         if auto:
             t.prover_account_id = None
+            t.prover_agent_profile = None
+            t.prover_coding_agent = None
             t.prover_provider = None
             t.prover_model = None
+            t.prover_thinking_effort = None
         else:
             acct = s.scalar(select(Account).where(Account.name == account))
             if acct is None:
@@ -114,6 +117,7 @@ def rebind_task_account(
             t.prover_provider = acct.provider
             if acct.provider != prev_provider:
                 t.prover_model = None
+                t.prover_agent_profile = None
 
         t.prover_session_id = None
         t.zcode_session_id = None

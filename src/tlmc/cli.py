@@ -741,10 +741,14 @@ def account_login(
     daily_tokens: int | None = typer.Option(None, "--daily-tokens"),
     weekly_tokens: int | None = typer.Option(None, "--weekly-tokens"),
     daily_requests: int | None = typer.Option(None, "--daily-requests"),
-    api_key_stdin: bool = typer.Option(False, "--api-key-stdin", help="Read OpenAI API key or GitHub PAT from stdin"),
+    api_key_stdin: bool = typer.Option(False, "--api-key-stdin", help="Read open API key or GitHub PAT from stdin"),
     zai_api_key_stdin: bool = typer.Option(False, "--zai-api-key-stdin", help="Read optional ZAI_API_KEY from stdin"),
     github_id: str | None = typer.Option(None, "--github-id"),
     fork_repo: str | None = typer.Option(None, "--fork-repo"),
+    base_url: str | None = typer.Option(None, "--base-url", help="Base URL for open API providers"),
+    region: str | None = typer.Option(None, "--region", help="Region for zai/minimax (global|cn)"),
+    wire_api: str | None = typer.Option(None, "--wire-api", help="Wire format for openai_compat (chat_completions|responses)"),
+    models: str | None = typer.Option(None, "--models", help="Optional comma-separated allowed model IDs"),
 ) -> None:
     """Interactively authenticate an account inside an isolated 0700 sandbox and store encrypted credentials."""
     import shutil
@@ -758,8 +762,10 @@ def account_login(
         run_interactive_login_in_sandbox,
         upsert_account_entry,
     )
+    from tlmc.agents.spec import normalize_legacy_account_provider
     from tlmc.paths import accounts_dir
 
+    provider = normalize_legacy_account_provider(provider)
     if provider not in ALL_PROVIDERS:
         typer.echo(f"unsupported provider {provider!r}; choose from {ALL_PROVIDERS}")
         raise typer.Exit(code=1)
@@ -772,8 +778,15 @@ def account_login(
         typer.echo(f"invalid roles {role_list}; allowed: {ALL_ROLES}")
         raise typer.Exit(code=1)
 
+    model_list = [m.strip() for m in models.split(",") if m.strip()] if models else None
     api_key = sys.stdin.readline().strip() if api_key_stdin else (
-        typer.prompt("GitHub PAT", hide_input=True) if provider == "github" else None
+        typer.prompt("GitHub PAT", hide_input=True)
+        if provider == "github"
+        else (
+            typer.prompt(f"{provider} API Key", hide_input=True)
+            if provider in ("openai_compat", "anthropic_compat", "gemini_api")
+            else None
+        )
     )
     zai_key = sys.stdin.readline().strip() if zai_api_key_stdin else None
     ctx, pool = _ensure_ctx_with_keyring()
@@ -782,8 +795,16 @@ def account_login(
     staging = accounts_dir() / ".staging" / uuid.uuid4().hex
     try:
         creds, meta = run_interactive_login_in_sandbox(
-            provider, staging, api_key=api_key, zai_api_key=zai_key,
-            github_id=eff_gh_id, fork_repo=fork_repo,
+            provider,
+            staging,
+            api_key=api_key,
+            zai_api_key=zai_key,
+            github_id=eff_gh_id,
+            fork_repo=fork_repo,
+            region=region,
+            base_url=base_url,
+            wire_api=wire_api,
+            models=model_list,
         )
     finally:
         if staging.exists():
@@ -826,7 +847,7 @@ def account_import_ambient(
     for entry in entries:
         rec = upsert_account_entry(
             ctx.engine, ctx.redis_state, pool.keyring, pool.adapters, accounts_dir(),
-            entry, overwrite=overwrite, ambient_zcode_db=z_db if entry.provider == "zcode" else None,
+            entry, overwrite=overwrite, ambient_zcode_db=z_db if entry.provider == "zai" else None,
         )
         readings = pool.get_quota_readings(rec, force=True) or []
         win_summary = ", ".join(f"{r.window}={r.remaining:.0%}" for r in readings) or "quota=pending"
@@ -1058,8 +1079,9 @@ def account_set_limits(
     daily_tokens: int | None = typer.Option(None, "--daily-tokens", help="Pass -1 to clear"),
     weekly_tokens: int | None = typer.Option(None, "--weekly-tokens", help="Pass -1 to clear"),
     daily_requests: int | None = typer.Option(None, "--daily-requests", help="Pass -1 to clear"),
+    models: str | None = typer.Option(None, "--models", help="Comma-separated allowed models (empty string clears)"),
 ) -> None:
-    """Update per-account roles, priority, concurrency cap, reserve floors, or local token budgets."""
+    """Update per-account roles, priority, concurrency cap, reserve floors, model allowlist, or local token budgets."""
     from tlmc.db.models import Account
 
     ctx = build_context()
@@ -1084,6 +1106,14 @@ def account_set_limits(
             a.weekly_token_limit = None if weekly_tokens < 0 else weekly_tokens
         if daily_requests is not None:
             a.daily_request_limit = None if daily_requests < 0 else daily_requests
+        if models is not None:
+            meta = dict(a.metadata_json or {})
+            parsed = [m.strip() for m in models.split(",") if m.strip()]
+            if parsed:
+                meta["models"] = list(dict.fromkeys(parsed))
+            else:
+                meta.pop("models", None)
+            a.metadata_json = meta
     typer.echo(f"updated limits on {name}")
 
 

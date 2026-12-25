@@ -487,7 +487,8 @@ def test_accounts_import_ambient_and_hot_reload_keyring(acct_ctx, tmp_path: Path
     )
     (home_dir / ".codex").mkdir(parents=True)
     (home_dir / ".codex" / "auth.json").write_text(
-        json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-secret-codex"}), encoding="utf-8"
+        json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "at_secret", "refresh_token": "rt_secret", "account_id": "acc_1"}}),
+        encoding="utf-8",
     )
 
     sk_path = tmp_path / "SK" / "sk.json"
@@ -520,13 +521,17 @@ def test_accounts_import_ambient_and_hot_reload_keyring(acct_ctx, tmp_path: Path
         lambda self, acct, home, creds: [QuotaReading("github", "1h_core", 0.95, None)],
     )
 
+    monkeypatch.setattr(
+        "tlmc.accounts.adapters.codex.CodexAdapter.probe_quota",
+        lambda self, acct, home, creds: [QuotaReading("codex_sub", "5h", 0.90, None), QuotaReading("codex_sub", "weekly", 0.90, None)],
+    )
     res = ACTIONS["accounts.import_ambient"].handler(
         acct_ctx, ACTIONS["accounts.import_ambient"].model(prefix="amb", overwrite=True), "session-1"
     )
     assert res["mode"] == "managed"
     assert res["count"] == 4
     names = {a["name"] for a in res["imported"]}
-    assert names == {"amb-zcode", "amb-agy", "amb-codex", "amb-github"}
+    assert names == {"amb-zai", "amb-agy", "amb-codex", "amb-github"}
 
     # Ensure account_master_key was auto-generated and hot-reloaded without process restart
     saved_sk = json.loads(sk_path.read_text(encoding="utf-8"))
@@ -534,7 +539,7 @@ def test_accounts_import_ambient_and_hot_reload_keyring(acct_ctx, tmp_path: Path
     assert build_keyring(acct_ctx) is not None
 
     dumped = json.dumps(res)
-    for secret in ("enc_secret", "tok_secret", "sk-secret-codex", "ghp_secret_ambient"):
+    for secret in ("enc_secret", "tok_secret", "at_secret", "rt_secret", "ghp_secret_ambient"):
         assert secret not in dumped
 
 
@@ -556,21 +561,22 @@ def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx,
         with pytest.raises(ControlError) as exc:
             ACTIONS["accounts.create"].handler(
                 acct_ctx,
-                ACTIONS["accounts.create"].model(name=bad_name, provider="codex", api_key="sk-1"),
+                ACTIONS["accounts.create"].model(name=bad_name, provider="openai_compat", api_key="sk-1"),
                 "session-1",
             )
         assert exc.value.status == 422
 
-    # Unsupported direct OAuth providers rejected with 422
-    with pytest.raises(ControlError) as exc_z:
-        ACTIONS["accounts.create"].handler(
-            acct_ctx,
-            ACTIONS["accounts.create"].model(name="z-1", provider="zcode", api_key="k"),
-            "session-1",
-        )
-    assert exc_z.value.status == 422
+    # Proprietary subscription providers reject API key creation with 422
+    for sub_prov in ("agy", "codex_sub", "claude_sub"):
+        with pytest.raises(ControlError) as exc_sub:
+            ACTIONS["accounts.create"].handler(
+                acct_ctx,
+                ACTIONS["accounts.create"].model(name=f"bad-{sub_prov}", provider=sub_prov, api_key="k"),
+                "session-1",
+            )
+        assert exc_sub.value.status == 422
 
-    # Create github, codex, claudecode (api_key + oauth_token), mcode, opencode
+    # Create github, claude_sub (oauth_token), minimax, openai_compat
     gh_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
         ACTIONS["accounts.create"].model(
@@ -585,18 +591,11 @@ def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx,
     assert gh_res["account"]["roles"] == ["sync", "submit"]
     assert gh_res["account"]["metadata"] == {"github_id": "bob", "fork_repo": "bob/tlmc"}
 
-    cx_res = ACTIONS["accounts.create"].handler(
-        acct_ctx,
-        ACTIONS["accounts.create"].model(name="cx-api", provider="codex", api_key="sk-codex-secret"),
-        "session-1",
-    )
-    assert cx_res["account"]["metadata"]["auth_mode"] == "apikey"
-
     cc_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
         ACTIONS["accounts.create"].model(
             name="cc-oauth",
-            provider="claudecode",
+            provider="claude_sub",
             oauth_token="claude-oauth-secret",
         ),
         "session-1",
@@ -605,28 +604,30 @@ def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx,
 
     mc_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
-        ACTIONS["accounts.create"].model(name="mc-api", provider="mcode", api_key="mm-secret"),
+        ACTIONS["accounts.create"].model(name="mc-api", provider="minimax", api_key="mm-secret"),
         "session-1",
     )
-    assert mc_res["account"]["provider"] == "mcode"
+    assert mc_res["account"]["provider"] == "minimax"
 
     oc_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
         ACTIONS["accounts.create"].model(
             name="oc-api",
-            provider="opencode",
+            provider="openai_compat",
             api_key="oc-secret",
-            api_key_env="ANTHROPIC_API_KEY",
+            base_url="https://api.deepseek.com/v1",
+            models=["deepseek-reasoner"],
         ),
         "session-1",
     )
-    assert oc_res["account"]["provider"] == "opencode"
+    assert oc_res["account"]["provider"] == "openai_compat"
+    assert oc_res["account"]["compatible_agents"] == ["mcode", "opencode", "zcode"]
 
     # Duplicate without overwrite -> 409 already_exists
     with pytest.raises(ControlError) as exc_dup:
         ACTIONS["accounts.create"].handler(
             acct_ctx,
-            ACTIONS["accounts.create"].model(name="cx-api", provider="codex", api_key="sk-new"),
+            ACTIONS["accounts.create"].model(name="oc-api", provider="openai_compat", api_key="sk-new"),
             "session-1",
         )
     assert exc_dup.value.status == 409
@@ -635,8 +636,8 @@ def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx,
     # Verify zero secrets leaked in responses or Event log
     with session_scope(acct_ctx.engine) as s:
         ev_dump = json.dumps([e.payload for e in s.scalars(select(Event))])
-    all_dump = ev_dump + json.dumps([gh_res, cx_res, cc_res, mc_res, oc_res])
-    for secret in ("ghp_super_secret", "sk-codex-secret", "claude-oauth-secret", "mm-secret", "oc-secret"):
+    all_dump = ev_dump + json.dumps([gh_res, cc_res, mc_res, oc_res])
+    for secret in ("ghp_super_secret", "claude-oauth-secret", "mm-secret", "oc-secret"):
         assert secret not in all_dump
 
 
@@ -814,7 +815,7 @@ else:
         # Test cancel path
         hang = ACTIONS["accounts.login.start"].handler(
             acct_ctx,
-            ACTIONS["accounts.login.start"].model(name="oc-hang", provider="opencode", target="hang"),
+            ACTIONS["accounts.login.start"].model(name="mm-hang", provider="minimax", target="hang"),
             "session-1",
         )
         cancelled = ACTIONS["accounts.login.cancel"].handler(

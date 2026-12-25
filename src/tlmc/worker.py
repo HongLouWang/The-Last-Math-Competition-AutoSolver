@@ -136,16 +136,37 @@ class Worker:
         req: AgentRequest,
         res: AgentResult,
         account_id: uuid.UUID | None = None,
+        *,
+        account_provider: str | None = None,
+        agent_profile: str | None = None,
+        model: str | None = None,
+        thinking_effort: str | None = None,
     ) -> int:
         with session_scope(self.deps.engine) as s:
-            run = AgentRun(task_id=task.id, round_n=task.round, account_id=account_id,
-                           agent=res.agent, role=role,
-                           session_id=res.session_id, command=res.command, cwd=str(req.cwd),
-                           exit_code=res.exit_code, timed_out=res.failure == FailureKind.timeout,
-                           failure_kind=res.failure, failure_code=res.failure_code,
-                           input_tokens=res.input_tokens, output_tokens=res.output_tokens,
-                           cache_hit_tokens=res.cache_hit_tokens, cache_miss_tokens=res.cache_miss_tokens,
-                           started_at=res.started_at, ended_at=res.ended_at)
+            run = AgentRun(
+                task_id=task.id,
+                round_n=task.round,
+                account_id=account_id,
+                account_provider=account_provider,
+                agent=res.agent,
+                agent_profile=agent_profile,
+                model=model,
+                thinking_effort=thinking_effort,
+                role=role,
+                session_id=res.session_id,
+                command=res.command,
+                cwd=str(req.cwd),
+                exit_code=res.exit_code,
+                timed_out=res.failure == FailureKind.timeout,
+                failure_kind=res.failure,
+                failure_code=res.failure_code,
+                input_tokens=res.input_tokens,
+                output_tokens=res.output_tokens,
+                cache_hit_tokens=res.cache_hit_tokens,
+                cache_miss_tokens=res.cache_miss_tokens,
+                started_at=res.started_at,
+                ended_at=res.ended_at,
+            )
             s.add(run)
             s.flush()
             run_id = run.id
@@ -260,8 +281,12 @@ class Worker:
             pool = self.deps.account_pool
             lease, block_reason, resume_at = pool.acquire_agent(
                 "prover",
-                settings.prover.chain(),
+                settings.resolve_chain("prover"),
                 pinned_account_id=task.prover_account_id,
+                pinned_coding_agent=task.prover_coding_agent,
+                pinned_model=task.prover_model,
+                pinned_thinking_effort=task.prover_thinking_effort,
+                pinned_profile=task.prover_agent_profile,
                 policy=settings.prover.selection_policy,
             )
             if lease is None:
@@ -272,8 +297,11 @@ class Worker:
             with session_scope(self.deps.engine) as s:
                 t = s.get(Task, task.id)
                 t.prover_account_id = lease.account.id
+                t.prover_agent_profile = lease.agent_profile
+                t.prover_coding_agent = lease.coding_agent or settings.prover.cli
                 t.prover_provider = lease.provider
                 t.prover_model = lease.model or settings.prover.model
+                t.prover_thinking_effort = lease.thinking_effort
             runner = self.deps.runner_factory(lease) if self.deps.runner_factory else self.deps.prover
         elif not self._gate(_single_quota_provider(settings.prover.cli), S.PROVING):
             return
@@ -318,12 +346,23 @@ class Worker:
                     reset_at=res.reset_at if res else None,
                     tokens_used=toks,
                 )
-        self._record_run(task, "prover", req, res, account_id=lease.account.id if lease else None)
+        p_primary = settings.resolve_chain("prover")[0]
+        self._record_run(
+            task,
+            "prover",
+            req,
+            res,
+            account_id=lease.account.id if lease else None,
+            account_provider=lease.provider if lease else p_primary.account_provider,
+            agent_profile=lease.agent_profile if lease else p_primary.profile_name,
+            model=(lease.model if lease else p_primary.model),
+            thinking_effort=(lease.thinking_effort if lease else p_primary.thinking_effort),
+        )
         if res.session_id and res.session_id != resume_sid:
             with session_scope(self.deps.engine) as s:
                 t = s.get(Task, task.id)
                 t.prover_session_id = res.session_id
-                if res.agent == "zcode" or (lease is not None and lease.provider == "zcode"):
+                if res.agent == "zcode" or (lease is not None and lease.coding_agent == "zcode"):
                     t.zcode_session_id = res.session_id
         if not res.ok:
             self._failure(res, S.PROVING, self._task())
@@ -364,6 +403,7 @@ class Worker:
             prior = candidate if candidate.exists() else None
 
         rev_isolation = build_isolation_spec(settings, "reviewer", lean_tpl=self.deps.lean_template)
+        r_primary = settings.resolve_chain("reviewer")[0]
         if not self._managed():
             if not self._gate(_single_quota_provider(settings.reviewer.cli), S.REVIEWING):
                 return
@@ -374,17 +414,31 @@ class Worker:
                                log_dir=sb.parent / f"logs-{task.round}",
                                isolation=rev_isolation)
             res = self.deps.reviewer.run(req)
-            self._record_run(task, "reviewer", req, res)
+            self._record_run(
+                task,
+                "reviewer",
+                req,
+                res,
+                account_provider=r_primary.account_provider,
+                agent_profile=r_primary.profile_name,
+                model=r_primary.model,
+                thinking_effort=r_primary.thinking_effort,
+            )
             lease = None
         else:
             pool = self.deps.account_pool
-            excl = (task.prover_provider or settings.prover.cli) if settings.review.require_distinct_provider else None
+            prover_chain_primary = settings.resolve_chain("prover")[0]
+            excl = (
+                (task.prover_provider or prover_chain_primary.account_provider)
+                if settings.review.require_distinct_provider
+                else None
+            )
             res = None
             lease = None
             for attempt in range(2):
                 lease, block_reason, resume_at = pool.acquire_agent(
                     "reviewer",
-                    settings.reviewer.chain(),
+                    settings.resolve_chain("reviewer"),
                     exclude_provider=excl,
                     policy=settings.reviewer.selection_policy,
                 )
@@ -418,7 +472,17 @@ class Worker:
                         reset_at=res.reset_at if res else None,
                         tokens_used=toks,
                     )
-                self._record_run(task, "reviewer", req, res, account_id=lease.account.id)
+                self._record_run(
+                    task,
+                    "reviewer",
+                    req,
+                    res,
+                    account_id=lease.account.id,
+                    account_provider=lease.provider,
+                    agent_profile=lease.agent_profile,
+                    model=lease.model or r_primary.model,
+                    thinking_effort=lease.thinking_effort,
+                )
                 if res.ok or res.failure not in (FailureKind.rate_limit, FailureKind.quota) or attempt == 1:
                     break
 
@@ -441,13 +505,19 @@ class Worker:
             r.reviewer_session_id = res.session_id
             if lease is not None:
                 r.reviewer_account_id = lease.account.id
+                r.reviewer_agent_profile = lease.agent_profile
+                r.reviewer_coding_agent = lease.coding_agent or res.agent
                 r.reviewer_provider = lease.provider
                 r.reviewer_model = lease.model or settings.reviewer.model
-                if lease.provider == "agy":
+                r.reviewer_thinking_effort = lease.thinking_effort
+                if (lease.coding_agent or res.agent) == "agy":
                     r.gemini_conversation_id = res.session_id
             else:
-                r.reviewer_provider = res.agent
-                r.reviewer_model = settings.reviewer.model
+                r.reviewer_agent_profile = r_primary.profile_name
+                r.reviewer_coding_agent = res.agent
+                r.reviewer_provider = r_primary.account_provider
+                r.reviewer_model = r_primary.model
+                r.reviewer_thinking_effort = r_primary.thinking_effort
                 if res.agent == "agy":
                     r.gemini_conversation_id = res.session_id
         if verdict.accepted:

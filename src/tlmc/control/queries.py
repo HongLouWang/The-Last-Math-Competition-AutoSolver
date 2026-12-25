@@ -199,9 +199,9 @@ def handle_quota(ctx: Any, _body: EmptyBody, _actor: str) -> dict[str, Any]:
             }
         )
     slots = {
-        "triage": pool.available_slots("triage", settings.triage.chain()),
-        "prover": pool.available_slots("prover", settings.prover.chain()),
-        "reviewer": pool.available_slots("reviewer", settings.reviewer.chain()),
+        "triage": pool.available_slots("triage", settings.resolve_chain("triage")),
+        "prover": pool.available_slots("prover", settings.resolve_chain("prover")),
+        "reviewer": pool.available_slots("reviewer", settings.resolve_chain("reviewer")),
         "sync": pool.available_slots("sync"),
         "submit": pool.available_slots("submit"),
     }
@@ -330,8 +330,11 @@ def handle_tasks_list(ctx: Any, body: TasksListBody, _actor: str) -> dict[str, A
                         "state",
                         "outcome",
                         "round",
+                        "prover_agent_profile",
+                        "prover_coding_agent",
                         "prover_provider",
                         "prover_model",
+                        "prover_thinking_effort",
                         "submit_approved",
                         "rework_of_submission_id",
                         "pause_reason",
@@ -371,8 +374,11 @@ def handle_tasks_get(ctx: Any, body: TaskGetBody, _actor: str) -> dict[str, Any]
                     "resume_stage",
                     "outcome",
                     "round",
+                    "prover_agent_profile",
+                    "prover_coding_agent",
                     "prover_provider",
                     "prover_model",
+                    "prover_thinking_effort",
                     "crash_count",
                     "pause_reason",
                     "resume_after",
@@ -386,7 +392,23 @@ def handle_tasks_get(ctx: Any, body: TaskGetBody, _actor: str) -> dict[str, Any]
             ),
             "alive": ctx.redis_state.is_alive(str(t.id)),
             "rounds": [
-                _row(r, ("id", "n", "status", "check_result", "reviewer_provider", "reviewer_model", "review_verdict", "started_at", "finished_at"))
+                _row(
+                    r,
+                    (
+                        "id",
+                        "n",
+                        "status",
+                        "check_result",
+                        "reviewer_agent_profile",
+                        "reviewer_coding_agent",
+                        "reviewer_provider",
+                        "reviewer_model",
+                        "reviewer_thinking_effort",
+                        "review_verdict",
+                        "started_at",
+                        "finished_at",
+                    ),
+                )
                 for r in rounds
             ],
             "submission": _row(sub, ("id", "pr_number", "pr_url", "pr_state", "attempt_no", "branch")) if sub else None,

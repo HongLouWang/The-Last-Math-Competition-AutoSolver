@@ -11,6 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import Engine, delete, select
 
+from tlmc.accounts.sandbox import resolve_sandbox_home
 from tlmc.archiver.codex import codex_steps, copy_codex_run
 from tlmc.archiver.extra_agents import (
     claudecode_steps,
@@ -101,7 +102,11 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
     base = round_dir(roots, run, task.problem_id if task else None)
     tag = f"run-{run.id}"
     cwd = Path(run.cwd) if run.cwd else None
-    sbx_home = (roots.accounts_base / run.agent / str(acct_id) / "home") if (acct_id and roots.accounts_base) else None
+    sbx_home = (
+        resolve_sandbox_home(roots.accounts_base, run.account_provider, acct_id, run.agent)
+        if (acct_id and roots.accounts_base)
+        else None
+    )
     files: list[tuple[Path, str]] = []
     steps: list[Step] = []
     if run.agent == "zcode" and run.session_id:

@@ -55,9 +55,13 @@ def test_runner_for_role_and_lease_supports_all_six_clis(tmp_path: Path):
 
     for cli, runner_cls in expected.items():
         cfg_data = json.loads(json.dumps(raw))
-        cfg_data["triage"]["cli"] = cli
-        cfg_data["prover"]["cli"] = cli
-        cfg_data["reviewer"]["cli"] = cli
+        for role_k in ("triage", "prover", "reviewer"):
+            cfg_data[role_k].pop("profile", None)
+            cfg_data[role_k]["cli"] = cli
+            cfg_data[role_k]["model"] = "test-model"
+            cfg_data[role_k]["reasoning_level"] = None
+            cfg_data[role_k]["effort"] = None
+            cfg_data[role_k]["thinking_effort"] = None
         cfg_path = tmp_path / f"cfg-{cli}.json"
         cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
         settings = load_settings(cfg_path)

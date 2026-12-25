@@ -47,7 +47,16 @@ from tlmc.paths import accounts_dir
 from tlmc.quota.base import QuotaReading
 from tlmc.wiring import build_account_pool
 
-_SAFE_META_KEYS: tuple[str, ...] = ("github_id", "fork_repo", "auth_mode", "has_zai_api_key")
+_SAFE_META_KEYS: tuple[str, ...] = (
+    "github_id",
+    "fork_repo",
+    "auth_mode",
+    "has_zai_api_key",
+    "base_url",
+    "region",
+    "wire_api",
+    "models",
+)
 _ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _RESERVED_ACCOUNT_NAMES = frozenset({"import-ambient", "refresh-all", "login"})
 _LOGIN_MGR_LOCK = threading.Lock()
@@ -91,6 +100,10 @@ class AccountSetLimitsBody(_StrictBody):
     daily_token_limit: int | None = Field(None, ge=0)
     weekly_token_limit: int | None = Field(None, ge=0)
     daily_request_limit: int | None = Field(None, ge=0)
+    models: list[str] | None = None
+    base_url: str | None = Field(None, max_length=512)
+    region: Literal["cn", "global"] | None = None
+    wire_api: Literal["chat_completions", "responses"] | None = None
 
 
 class AccountRemoveBody(_StrictBody):
@@ -121,6 +134,10 @@ class AccountCreateBody(_StrictBody):
     api_key_env: str | None = Field(None, max_length=64)
     github_id: str | None = Field(None, max_length=128)
     fork_repo: str | None = Field(None, max_length=200)
+    base_url: str | None = Field(None, max_length=512)
+    region: Literal["cn", "global"] | None = None
+    wire_api: Literal["chat_completions", "responses"] | None = None
+    models: list[str] | None = None
 
 
 class AccountLoginStartBody(_StrictBody):
@@ -246,10 +263,13 @@ def _serialize_account(
         now,
         hydrate_fn=lambda aid=a.id: pool._hydrate_usage(aid, now),
     )
+    rec = row_to_record(a) if isinstance(a, Account) else a
+    compat = pool.compatible_agents_for(rec)
     return {
         "id": str(a.id),
         "name": a.name,
-        "provider": a.provider,
+        "provider": rec.provider,
+        "compatible_agents": compat,
         "subject": a.subject,
         "roles": list(a.roles or []),
         "priority": a.priority,
@@ -564,7 +584,7 @@ def handle_accounts_import_ambient(ctx: Any, body: AccountsImportAmbientBody, ac
             accounts_dir(),
             entry,
             overwrite=body.overwrite,
-            ambient_zcode_db=z_db if entry.provider == "zcode" else None,
+            ambient_zcode_db=z_db if entry.provider == "zai" else None,
         )
         readings = _probe_readings_safe(pool, rec)
         imported.append(_serialize_account(rec, pool, now, readings=readings))
@@ -650,6 +670,10 @@ def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dic
             api_key_env=body.api_key_env,
             github_id=eff_gh_id,
             fork_repo=eff_fork,
+            base_url=body.base_url,
+            region=body.region,
+            wire_api=body.wire_api,
+            models=body.models,
         )
     except ValueError as exc:
         raise ControlError(422, "invalid_body", str(exc)) from exc
@@ -685,8 +709,8 @@ def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dic
 @register("accounts.login.start", "write", AccountLoginStartBody)
 def handle_accounts_login_start(ctx: Any, body: AccountLoginStartBody, actor: str) -> dict[str, Any]:
     _validate_account_name(body.name)
-    if body.provider == "github":
-        raise ControlError(422, "invalid_body", "github accounts must use direct PAT creation (accounts.create)")
+    if body.provider in ("github", "openai_compat", "anthropic_compat", "gemini_api"):
+        raise ControlError(422, "invalid_body", f"{body.provider} accounts must use direct creation (accounts.create)")
 
     with session_scope(ctx.engine) as s:
         exists = s.scalar(select(Account.id).where(Account.name == body.name)) is not None
@@ -832,6 +856,37 @@ def handle_accounts_set_limits(ctx: Any, body: AccountSetLimitsBody, actor: str)
                 if nullable_field in ("daily_token_limit", "weekly_token_limit", "daily_request_limit") and val == 0:
                     val = None
                 setattr(a, nullable_field, val)
+
+        meta = dict(a.metadata_json or {})
+        meta_changed = False
+        if "models" in fields_set:
+            clean_models = [str(m).strip() for m in (body.models or []) if isinstance(m, str) and m.strip()]
+            if clean_models:
+                meta["models"] = list(dict.fromkeys(clean_models))
+            else:
+                meta.pop("models", None)
+            meta_changed = True
+        if "base_url" in fields_set:
+            bu = (body.base_url or "").strip().rstrip("/")
+            if bu:
+                meta["base_url"] = bu
+            else:
+                meta.pop("base_url", None)
+            meta_changed = True
+        if "region" in fields_set:
+            if body.region:
+                meta["region"] = body.region
+            else:
+                meta.pop("region", None)
+            meta_changed = True
+        if "wire_api" in fields_set:
+            if body.wire_api:
+                meta["wire_api"] = body.wire_api
+            else:
+                meta.pop("wire_api", None)
+            meta_changed = True
+        if meta_changed:
+            a.metadata_json = meta
 
         add_event(
             s,

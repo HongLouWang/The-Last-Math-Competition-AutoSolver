@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from tlmc import ctx as tlmc_ctx
+from tlmc.agents.spec import CodingAgentId
 from tlmc.control.registry import ControlError, register
 from tlmc.db.models import Account, AgentRun, AgentStep, Task
 from tlmc.db.session import session_scope
@@ -44,7 +45,7 @@ class CtxSearchBody(_StrictBody):
     q: str = Field(..., min_length=1)
     problem_id: str | None = None
     task_id: str | None = None
-    agent: Literal["zcode", "agy", "codex"] | None = None
+    agent: CodingAgentId | None = None
     kind: Literal["thinking", "text", "tool_call", "tool_result"] | None = None
     limit: int = Field(30, ge=1, le=100)
 
@@ -81,7 +82,11 @@ def _serialize_run(
         "round_n": run.round_n,
         "account_id": _iso(run.account_id),
         "account_name": account_name,
+        "account_provider": run.account_provider,
         "agent": run.agent,
+        "agent_profile": run.agent_profile,
+        "model": run.model,
+        "thinking_effort": run.thinking_effort,
         "role": run.role,
         "session_id": run.session_id,
         "exit_code": run.exit_code,

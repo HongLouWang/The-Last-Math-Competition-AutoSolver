@@ -98,14 +98,24 @@ class Resumer:
                 is_review = t.resume_stage == S.REVIEWING
                 if managed:
                     if is_review:
-                        excl = (t.prover_provider or settings.prover.cli) if settings.review.require_distinct_provider else None
-                        ok = d.account_pool.available_slots("reviewer", settings.reviewer.chain(), exclude_provider=excl) > 0
+                        prover_primary = settings.resolve_chain("prover")[0]
+                        excl = (
+                            (t.prover_provider or prover_primary.account_provider)
+                            if settings.review.require_distinct_provider
+                            else None
+                        )
+                        ok = d.account_pool.available_slots("reviewer", settings.resolve_chain("reviewer"), exclude_provider=excl) > 0
                         reason, resume_after, prov_label = "no reviewer slots", None, "reviewer_pool"
                     elif t.prover_account_id is not None:
-                        ok, reason, resume_after = d.account_pool.check_pinned(t.prover_account_id, "prover")
+                        ok, reason, resume_after = d.account_pool.check_pinned(
+                            t.prover_account_id,
+                            "prover",
+                            coding_agent=t.prover_coding_agent,
+                            model=t.prover_model,
+                        )
                         prov_label = f"account:{t.prover_account_id}"
                     else:
-                        ok = d.account_pool.available_slots("prover", settings.prover.chain()) > 0
+                        ok = d.account_pool.available_slots("prover", settings.resolve_chain("prover")) > 0
                         reason, resume_after, prov_label = "no prover slots", None, "prover_pool"
                 else:
                     from tlmc.wiring import single_account_quota_provider

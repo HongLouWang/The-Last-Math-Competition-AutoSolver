@@ -15,6 +15,7 @@ from tlmc.agents.claudecode import ClaudeCodeRunner
 from tlmc.agents.codex import CodexRunner
 from tlmc.agents.mcode import MCodeRunner
 from tlmc.agents.opencode import OpenCodeRunner
+from tlmc.agents.spec import ResolvedAgentSpec
 from tlmc.agents.zcode import ZCODE_LOG_DIR, ZCodeRunner
 from tlmc.checker import run_checks
 from tlmc.config import ProverCfg, ReviewerCfg, RoleAgentSpec, Settings, load_secrets, load_settings
@@ -92,63 +93,73 @@ def build_account_pool(ctx: AppContext) -> AccountPool:
 
 def runner_for_spec(
     settings: Settings,
-    spec: RoleAgentSpec,
+    spec: ResolvedAgentSpec | RoleAgentSpec,
     *,
     role: AgentRoleKind = "prover",
     quota_probe=None,
+    runtime_overlay=None,
 ) -> AgentRunner:
     """Instantiate an ``AgentRunner`` for ``spec`` and ``role`` across all 6 CLIs."""
+    resolved = spec if isinstance(spec, ResolvedAgentSpec) else spec.to_resolved()
     schema = templates_dir() / "review.schema.json"
-    if spec.cli == "zcode":
+    cli = resolved.coding_agent
+    eff = resolved.thinking_effort
+    if cli == "zcode":
         cfg = ProverCfg(
             cli="zcode",
-            model=spec.model or settings.prover.model,
-            reasoning_level=spec.reasoning_level or settings.prover.reasoning_level,
+            model=resolved.model or settings.prover.model,
+            reasoning_level=eff,
+            thinking_effort=eff,
             timeout_hours=settings.prover.timeout_hours,
             session_db_per_task=settings.prover.session_db_per_task,
         )
-        return ZCodeRunner(cfg, reasoning_level=cfg.reasoning_level)
-    if spec.cli == "agy":
+        return ZCodeRunner(cfg, reasoning_level=eff, thinking_effort=eff, runtime_overlay=runtime_overlay)
+    if cli == "agy":
         rcfg = ReviewerCfg(
             cli="agy",
-            model=spec.model or settings.reviewer.model,
-            effort=spec.effort,
-            reasoning_level=spec.reasoning_level,
+            model=resolved.model or settings.reviewer.model,
+            effort=eff,
+            thinking_effort=eff,
+            reasoning_level=eff,
             timeout_hours=settings.reviewer.timeout_hours,
             isolated_project=settings.reviewer.isolated_project,
         )
         return AgyRunner(rcfg, schema, quota_probe=quota_probe)
-    if spec.cli == "codex":
+    if cli == "codex":
         return CodexRunner(
-            model=spec.model or "gpt-5.4",
-            effort=spec.effort or "high",
+            model=resolved.model or "gpt-5.4",
+            effort=eff,
             schema_path=schema,
             quota_probe=quota_probe,
         )
-    if spec.cli == "opencode":
+    if cli == "opencode":
         return OpenCodeRunner(
-            model=spec.model or None,
-            reasoning_level=spec.reasoning_level,
-            effort=spec.effort,
+            model=resolved.model or None,
+            reasoning_level=eff,
+            effort=eff,
+            thinking_effort=eff,
             schema_path=schema,
             quota_probe=quota_probe,
+            runtime_overlay=runtime_overlay,
         )
-    if spec.cli == "mcode":
+    if cli == "mcode":
         return MCodeRunner(
-            model=spec.model or None,
-            reasoning_level=spec.reasoning_level,
-            effort=spec.effort,
+            model=resolved.model or None,
+            reasoning_level=eff,
+            effort=eff,
+            thinking_effort=eff,
             schema_path=schema,
             quota_probe=quota_probe,
+            runtime_overlay=runtime_overlay,
         )
-    if spec.cli == "claudecode":
+    if cli == "claudecode":
         return ClaudeCodeRunner(
-            model=spec.model or None,
-            effort=spec.effort,
+            model=resolved.model or None,
+            effort=eff,
             schema_path=schema,
             quota_probe=quota_probe,
         )
-    raise ValueError(f"unsupported agent CLI: {spec.cli}")
+    raise ValueError(f"unsupported agent CLI: {cli}")
 
 
 def runner_for_role(
@@ -158,25 +169,34 @@ def runner_for_role(
     quota_probe=None,
 ) -> AgentRunner:
     """Build the configured primary ``AgentRunner`` for ``triage``, ``prover``, or ``reviewer``."""
-    role_cfg = getattr(settings, role)
-    spec = RoleAgentSpec(
-        cli=role_cfg.cli,
-        model=role_cfg.model,
-        reasoning_level=role_cfg.reasoning_level,
-        effort=role_cfg.effort,
-    )
-    return runner_for_spec(settings, spec, role=role, quota_probe=quota_probe)
+    chain = settings.resolve_chain(role)
+    return runner_for_spec(settings, chain[0], role=role, quota_probe=quota_probe)
 
 
 def runner_for_lease(settings: Settings, lease: AccountLease) -> AgentRunner:
-    role_cfg = settings.reviewer if lease.provider == "agy" else settings.prover
-    spec = RoleAgentSpec(
-        cli=lease.provider,
+    _prov_to_cli = {
+        "agy": "agy",
+        "codex_sub": "codex",
+        "codex": "codex",
+        "claude_sub": "claudecode",
+        "claudecode": "claudecode",
+        "minimax": "mcode",
+        "mcode": "mcode",
+        "opencode": "opencode",
+        "zai": "zcode",
+        "zcode": "zcode",
+    }
+    cli = lease.coding_agent or _prov_to_cli.get(lease.provider, "zcode")
+    role: AgentRoleKind = "reviewer" if cli == "agy" else "prover"
+    role_cfg = settings.reviewer if role == "reviewer" else settings.prover
+    spec = ResolvedAgentSpec(
+        profile_name=lease.agent_profile,
+        coding_agent=cli,  # type: ignore[arg-type]
+        account_provider=lease.provider,  # type: ignore[arg-type]
         model=lease.model or role_cfg.model,
-        reasoning_level=lease.reasoning_level or getattr(role_cfg, "reasoning_level", None),
-        effort=lease.effort if lease.effort is not None else getattr(role_cfg, "effort", None),
+        thinking_effort=lease.thinking_effort,
     )
-    return runner_for_spec(settings, spec, role="reviewer" if lease.provider == "agy" else "prover")
+    return runner_for_spec(settings, spec, role=role, runtime_overlay=lease.runtime_overlay)
 
 
 def build_quota_gate(ctx: AppContext) -> QuotaGate:

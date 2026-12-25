@@ -142,9 +142,13 @@ def test_doctor_accepts_claude_binary_for_claudecode_cli(tmp_path: Path, monkeyp
     init_workspace(tmp_path, github_id="alice")
     cfg_path = tmp_path / "config.json"
     data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    data["triage"].pop("profile", None)
+    data["prover"].pop("profile", None)
+    data["reviewer"].pop("profile", None)
     data["triage"]["cli"] = "opencode"
     data["prover"]["cli"] = "mcode"
     data["reviewer"]["cli"] = "claudecode"
+    data["reviewer"]["model"] = "opus"
     cfg_path.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
 
