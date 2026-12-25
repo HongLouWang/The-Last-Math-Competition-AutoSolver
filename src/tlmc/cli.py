@@ -460,6 +460,11 @@ def triage_batch() -> None:
     """Run one triage batch (spawned by the scheduler)."""
     import os
 
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, 19)
+    except (AttributeError, OSError):
+        pass
+
     from tlmc.config import load_settings
     from tlmc.paths import var_dir
     from tlmc.triage import run_triage_batch

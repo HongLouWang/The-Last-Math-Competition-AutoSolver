@@ -35,3 +35,16 @@ def test_submit_approves_and_spawns_worker(engine, tmp_path, monkeypatch):
     assert out.exit_code == 0 and spawned == [str(tid)]
     with session_scope(engine) as s:
         assert s.get(Task, tid).submit_approved is True
+
+
+def test_triage_batch_sets_nice_19(monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    calls: list[tuple[int, int, int]] = []
+    monkeypatch.setattr(os, "setpriority", lambda which, who, prio: calls.append((which, who, prio)))
+    fake_ctx = SimpleNamespace(redis_state=SimpleNamespace(acquire_lock=lambda *a, **kw: False))
+    monkeypatch.setattr(cli, "build_context", lambda: fake_ctx)
+    out = CliRunner().invoke(cli.app, ["triage-batch"])
+    assert out.exit_code == 0
+    assert calls == [(os.PRIO_PROCESS, 0, 19)]
