@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, parse_usage_tokens
+from tlmc.agents.spec import STRIPPED_SUBSCRIPTION_ENV_KEYS
 from tlmc.config import ReviewerCfg
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
@@ -86,20 +87,25 @@ class AgyRunner:
         log_dir = req.log_dir or (req.cwd / ".tlmc-logs")
         log_dir.mkdir(parents=True, exist_ok=True)
         schema_arg = self._schema if req.role == "reviewer" else None
+        base_env = {k: v for k, v in os.environ.items() if k not in STRIPPED_SUBSCRIPTION_ENV_KEYS}
+        clean_overrides = (
+            {k: v for k, v in req.env_overrides.items() if k not in STRIPPED_SUBSCRIPTION_ENV_KEYS}
+            if req.env_overrides
+            else None
+        )
         with isolated_execution(
             args,
             req.cwd,
-            os.environ,
-            req.env_overrides,
+            base_env,
+            clean_overrides,
             req.isolation,
             log_dir=log_dir,
             schema_path=schema_arg,
         ) as (exec_args, exec_env, _):
-            env = exec_env if (req.env_overrides or req.isolation is not None) else None
             res = self._run(
                 exec_args,
                 cwd=req.cwd,
-                env=env,
+                env=exec_env,
                 timeout_s=req.timeout_s + 300,
                 cancel=req.cancel,
                 stdout_path=log_dir / "agy.out",

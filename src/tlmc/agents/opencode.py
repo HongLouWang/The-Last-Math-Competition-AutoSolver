@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import uuid
 from datetime import datetime
 from pathlib import Path
 
+from tlmc.accounts.models import RuntimeProviderOverlay
+from tlmc.accounts.sandbox import atomic_write_0600
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
@@ -111,6 +115,14 @@ def parse_opencode_jsonl(stdout: str) -> tuple[str | None, int | None, int | Non
     return session_id, tok.input_tokens, tok.output_tokens, output, errors
 
 
+_OPENCODE_NPM_MAP: dict[str, str] = {
+    "openai_chat": "@ai-sdk/openai-compatible",
+    "openai_responses": "@ai-sdk/openai",
+    "anthropic_messages": "@ai-sdk/anthropic",
+    "gemini": "@ai-sdk/google",
+}
+
+
 class OpenCodeRunner:
     name = "opencode"
 
@@ -120,21 +132,37 @@ class OpenCodeRunner:
         *,
         reasoning_level: str | None = None,
         effort: str | None = None,
+        thinking_effort: str | None = None,
         schema_path: Path | None = None,
         runner: Runner = run_cmd,
         quota_probe=None,
+        runtime_overlay: RuntimeProviderOverlay | None = None,
     ):
         self.model = model
-        self.reasoning_level = reasoning_level
-        self.effort = effort
+        eff = thinking_effort if thinking_effort is not None else (effort if effort is not None else reasoning_level)
+        self.reasoning_level = eff
+        self.effort = eff
+        self.thinking_effort = eff
         self._schema = schema_path
         self._run = runner
         self._probe = quota_probe
+        self._runtime_overlay = runtime_overlay
+
+    def _effective_model_arg(self) -> str | None:
+        if not self.model:
+            return None
+        m = self.model
+        if self._runtime_overlay is not None and "/" not in m:
+            m = f"{self._runtime_overlay.provider_id}/{m}"
+        if self.thinking_effort and "#" not in m:
+            m = f"{m}#{self.thinking_effort}"
+        return m
 
     def build_command(self, req: AgentRequest) -> list[str]:
         args = ["opencode", "run", "--format", "json"]
-        if self.model:
-            args += ["--model", self.model]
+        model_arg = self._effective_model_arg()
+        if model_arg:
+            args += ["--model", model_arg]
         if req.resume_session and req.role != "reviewer":
             args += ["--session", req.resume_session]
         args.append(req.prompt)
@@ -157,23 +185,51 @@ class OpenCodeRunner:
         args = self.build_command(req)
         overrides = dict(req.env_overrides or {})
         overrides.setdefault("OPENCODE_PERMISSION", '{"*":"allow"}')
-        with isolated_execution(
-            args,
-            req.cwd,
-            os.environ,
-            overrides,
-            req.isolation,
-            log_dir=log_dir,
-        ) as (exec_args, exec_env, _):
-            res = self._run(
-                exec_args,
-                cwd=req.cwd,
-                env=exec_env,
-                timeout_s=req.timeout_s,
-                cancel=req.cancel,
-                stdout_path=log_dir / f"opencode-{req.role}-{stamp}.out",
-                stderr_path=log_dir / f"opencode-{req.role}-{stamp}.err",
+        overlay_dir: Path | None = None
+        if self._runtime_overlay is not None:
+            overlay_dir = log_dir / f".opencode-overlay-{uuid.uuid4().hex[:12]}"
+            raw_model_id = (self.model or "default").split("/", 1)[-1].split("#", 1)[0]
+            provider_cfg: dict = {
+                "npm": _OPENCODE_NPM_MAP.get(self._runtime_overlay.protocol, "@ai-sdk/openai-compatible"),
+                "options": {
+                    "baseURL": self._runtime_overlay.base_url,
+                    "apiKey": self._runtime_overlay.api_key,
+                },
+                "models": {raw_model_id: {}},
+            }
+            if self._runtime_overlay.headers:
+                provider_cfg["options"]["headers"] = dict(self._runtime_overlay.headers)
+            cfg_doc = {
+                "$schema": "https://opencode.ai/config.json",
+                "provider": {self._runtime_overlay.provider_id: provider_cfg},
+            }
+            atomic_write_0600(
+                overlay_dir / "opencode" / "opencode.json",
+                json.dumps(cfg_doc, indent=2) + "\n",
             )
+            os.chmod(overlay_dir, 0o700)
+            overrides["XDG_CONFIG_HOME"] = str(overlay_dir)
+        try:
+            with isolated_execution(
+                args,
+                req.cwd,
+                os.environ,
+                overrides,
+                req.isolation,
+                log_dir=log_dir,
+            ) as (exec_args, exec_env, _):
+                res = self._run(
+                    exec_args,
+                    cwd=req.cwd,
+                    env=exec_env,
+                    timeout_s=req.timeout_s,
+                    cancel=req.cancel,
+                    stdout_path=log_dir / f"opencode-{req.role}-{stamp}.out",
+                    stderr_path=log_dir / f"opencode-{req.role}-{stamp}.err",
+                )
+        finally:
+            if overlay_dir is not None:
+                shutil.rmtree(overlay_dir, ignore_errors=True)
         session_id, tok, output, errors = parse_opencode_output(res.stdout)
         session = req.resume_session or session_id
         kind = code = reset = None

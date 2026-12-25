@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, parse_usage_tokens
+from tlmc.agents.spec import STRIPPED_SUBSCRIPTION_ENV_KEYS
 from tlmc.isolation import isolated_execution
 from tlmc.paths import templates_dir
 from tlmc.proc import Runner, run_cmd
@@ -130,19 +131,24 @@ class ClaudeCodeRunner:
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         args = self.build_command(req)
+        base_env = {k: v for k, v in os.environ.items() if k not in STRIPPED_SUBSCRIPTION_ENV_KEYS}
+        clean_overrides = (
+            {k: v for k, v in req.env_overrides.items() if k not in STRIPPED_SUBSCRIPTION_ENV_KEYS}
+            if req.env_overrides
+            else None
+        )
         with isolated_execution(
             args,
             req.cwd,
-            os.environ,
-            req.env_overrides,
+            base_env,
+            clean_overrides,
             req.isolation,
             log_dir=log_dir,
         ) as (exec_args, exec_env, _):
-            env = exec_env if (req.env_overrides or req.isolation is not None) else None
             res = self._run(
                 exec_args,
                 cwd=req.cwd,
-                env=env,
+                env=exec_env,
                 timeout_s=req.timeout_s,
                 cancel=req.cancel,
                 stdout_path=log_dir / f"claudecode-{req.role}-{stamp}.out",

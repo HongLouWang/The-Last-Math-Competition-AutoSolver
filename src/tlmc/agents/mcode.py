@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 
+from tlmc.accounts.models import RuntimeProviderOverlay
+from tlmc.accounts.sandbox import atomic_write_0600
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
@@ -108,6 +111,14 @@ def parse_mcode_output(stdout: str) -> tuple[str | None, int | None, int | None,
     return session_id, tok.input_tokens, tok.output_tokens, last_text, errors, failed
 
 
+_MCODE_FORMAT_MAP: dict[str, str] = {
+    "openai_chat": "openai-completions",
+    "openai_responses": "openai-responses",
+    "anthropic_messages": "anthropic-messages",
+    "gemini": "google-generative-ai",
+}
+
+
 class MCodeRunner:
     name = "mcode"
 
@@ -117,20 +128,32 @@ class MCodeRunner:
         *,
         reasoning_level: str | None = None,
         effort: str | None = None,
+        thinking_effort: str | None = None,
         permission: str = "full",
         schema_path: Path | None = None,
         runner: Runner = run_cmd,
         quota_probe=None,
+        runtime_overlay: RuntimeProviderOverlay | None = None,
     ):
         self.model = model
-        self.reasoning_level = reasoning_level
-        self.effort = effort
+        eff = thinking_effort if thinking_effort is not None else (effort if effort is not None else reasoning_level)
+        self.reasoning_level = eff
+        self.effort = eff
+        self.thinking_effort = eff
         self.permission = permission
         self._schema = schema_path
         self._run = runner
         self._probe = quota_probe
+        self._runtime_overlay = runtime_overlay
 
-    def build_command(self, req: AgentRequest) -> list[str]:
+    def _effective_model_arg(self) -> str | None:
+        if not self.model:
+            return None
+        if self._runtime_overlay is not None and "/" not in self.model:
+            return f"{self._runtime_overlay.provider_id}/{self.model}"
+        return self.model
+
+    def build_command(self, req: AgentRequest, *, config_path: Path | None = None) -> list[str]:
         args = [
             "mcode",
             "exec",
@@ -141,8 +164,13 @@ class MCodeRunner:
             "--output-format",
             "stream-json",
         ]
-        if self.model:
-            args += ["--model", self.model]
+        if config_path is not None:
+            args += ["--config", str(config_path)]
+        model_arg = self._effective_model_arg()
+        if model_arg:
+            args += ["--model", model_arg]
+        if self.thinking_effort:
+            args += ["--effort", self.thinking_effort]
         if req.resume_session and req.role != "reviewer":
             args += ["--session", req.resume_session]
         args.append(req.prompt)
@@ -162,25 +190,48 @@ class MCodeRunner:
         log_dir = req.log_dir or (req.cwd / ".tlmc" / "logs")
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-        args = self.build_command(req)
-        with isolated_execution(
-            args,
-            req.cwd,
-            os.environ,
-            req.env_overrides,
-            req.isolation,
-            log_dir=log_dir,
-        ) as (exec_args, exec_env, _):
-            env = exec_env if (req.env_overrides or req.isolation is not None) else None
-            res = self._run(
-                exec_args,
-                cwd=req.cwd,
-                env=env,
-                timeout_s=req.timeout_s,
-                cancel=req.cancel,
-                stdout_path=log_dir / f"mcode-{req.role}-{stamp}.out",
-                stderr_path=log_dir / f"mcode-{req.role}-{stamp}.err",
-            )
+        overrides = dict(req.env_overrides or {})
+        overlay_cfg: Path | None = None
+        if self._runtime_overlay is not None:
+            overlay_cfg = log_dir / f".mcode-overlay-{uuid.uuid4().hex[:12]}.yaml"
+            raw_model_id = (self.model or "default").split("/", 1)[-1]
+            api_fmt = _MCODE_FORMAT_MAP.get(self._runtime_overlay.protocol, "anthropic-messages")
+            cfg_obj = {
+                "providers": {
+                    self._runtime_overlay.provider_id: {
+                        "name": self._runtime_overlay.provider_id,
+                        "baseUrl": self._runtime_overlay.base_url,
+                        "apiFormat": api_fmt,
+                        "apiKeyEnv": "TLMC_MCODE_RUNTIME_API_KEY",
+                        "models": [{"id": raw_model_id}],
+                    }
+                }
+            }
+            atomic_write_0600(overlay_cfg, json.dumps(cfg_obj, indent=2) + "\n")
+            overrides["TLMC_MCODE_RUNTIME_API_KEY"] = self._runtime_overlay.api_key
+        args = self.build_command(req, config_path=overlay_cfg)
+        try:
+            with isolated_execution(
+                args,
+                req.cwd,
+                os.environ,
+                overrides or None,
+                req.isolation,
+                log_dir=log_dir,
+            ) as (exec_args, exec_env, _):
+                env = exec_env if (overrides or req.isolation is not None) else None
+                res = self._run(
+                    exec_args,
+                    cwd=req.cwd,
+                    env=env,
+                    timeout_s=req.timeout_s,
+                    cancel=req.cancel,
+                    stdout_path=log_dir / f"mcode-{req.role}-{stamp}.out",
+                    stderr_path=log_dir / f"mcode-{req.role}-{stamp}.err",
+                )
+        finally:
+            if overlay_cfg is not None:
+                overlay_cfg.unlink(missing_ok=True)
         session_id, tok, output, errors, failed = parse_mcode_stream(res.stdout)
         session = req.resume_session or session_id
         kind = code = reset = None

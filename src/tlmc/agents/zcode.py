@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from tlmc.accounts.models import RuntimeProviderOverlay
+from tlmc.accounts.sandbox import atomic_write_0600
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.config import ProverCfg
 from tlmc.isolation import isolated_execution
@@ -125,6 +128,79 @@ def classify_zcode(res: CmdResult, failures: list[dict]) -> tuple[FailureKind | 
     return None, None, None
 
 
+_ZCODE_API_TYPE_MAP: dict[str, str] = {
+    "openai_chat": "openai-chat-completions",
+    "openai_responses": "openai-responses",
+    "anthropic_messages": "anthropic-messages",
+    "gemini": "google-generative-ai",
+}
+
+
+def _build_zcode_overlay_config(
+    base_provider_cfg_path: Path | None,
+    *,
+    model: str,
+    reasoning_level: str | None,
+    runtime_overlay: RuntimeProviderOverlay | None,
+) -> dict:
+    base_doc: dict = {}
+    if base_provider_cfg_path is not None and base_provider_cfg_path.is_file():
+        try:
+            loaded = json.loads(base_provider_cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                base_doc = loaded
+        except (OSError, json.JSONDecodeError):
+            base_doc = {}
+    cfg = dict(base_doc.get("config") or {})
+    provider_rules = list((cfg.get("providerConfigRules") or {}).get("providerRules") or [])
+    model_rules = dict(cfg.get("modelConfigRules") or {})
+    model_rules.setdefault("providerModelRules", [])
+    model_rules.setdefault("manualProviderModelRules", [])
+    provider_order = list(cfg.get("providerOrder") or [])
+
+    if runtime_overlay is not None:
+        pid = runtime_overlay.provider_id
+        provider_rules = [r for r in provider_rules if not (isinstance(r, dict) and r.get("providerId") == pid)]
+        api_cfg: dict = {
+            "type": _ZCODE_API_TYPE_MAP.get(runtime_overlay.protocol, "openai-chat-completions"),
+            "baseUrl": runtime_overlay.base_url,
+        }
+        if runtime_overlay.headers:
+            api_cfg["headers"] = dict(runtime_overlay.headers)
+        provider_rules.append(
+            {
+                "providerId": pid,
+                "config": {
+                    "group": "standard-personal",
+                    "access": {"type": "api-key", "apiKey": runtime_overlay.api_key},
+                    "api": api_cfg,
+                    "personalModelIds": [model],
+                    "modelOrder": [model],
+                },
+            }
+        )
+        if pid not in provider_order:
+            provider_order.insert(0, pid)
+        selected_provider_id = pid
+    else:
+        existing_sel = cfg.get("defaultModelSelection") or {}
+        selected_provider_id = str(existing_sel.get("providerId") or "account:zai-individual-coding-plan")
+
+    default_sel: dict = {"providerId": selected_provider_id, "modelId": model}
+    if reasoning_level:
+        default_sel["options"] = {"reasoningLevel": reasoning_level}
+
+    return {
+        "schemaVersion": int(base_doc.get("schemaVersion") or 1),
+        "config": {
+            "providerOrder": provider_order,
+            "providerConfigRules": {"providerRules": provider_rules},
+            "modelConfigRules": model_rules,
+            "defaultModelSelection": default_sel,
+        },
+    }
+
+
 class ZCodeRunner:
     name = "zcode"
 
@@ -137,18 +213,25 @@ class ZCodeRunner:
         reasoning_level: str | None = None,
         *,
         model: str | None = None,
+        thinking_effort: str | None = None,
         session_db_per_task: bool = False,
+        runtime_overlay: RuntimeProviderOverlay | None = None,
     ):
+        eff_level = thinking_effort if thinking_effort is not None else reasoning_level
         self.cfg = cfg or ProverCfg(
             cli="zcode",
             model=model or "GLM-5.4",
-            reasoning_level=reasoning_level or "max",
+            reasoning_level=eff_level,
+            thinking_effort=eff_level,
             session_db_per_task=session_db_per_task,
         )
         self._run = runner
         self._db = db_path
         self._log_dir = log_dir
-        self._level = reasoning_level or self.cfg.reasoning_level
+        self._level = eff_level if eff_level is not None else (
+            self.cfg.thinking_effort if self.cfg.thinking_effort is not None else self.cfg.reasoning_level
+        )
+        self._runtime_overlay = runtime_overlay
 
     def db_for(self, cwd: Path) -> Path:
         return cwd / ".tlmc" / "zcode-db.sqlite" if self.cfg.session_db_per_task else self._db
@@ -175,23 +258,39 @@ class ZCodeRunner:
         log_dir = req.log_dir or (req.cwd / ".tlmc" / "logs")
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-        with isolated_execution(
-            args,
-            req.cwd,
-            os.environ,
-            overrides,
-            req.isolation,
-            log_dir=log_dir,
-        ) as (exec_args, exec_env, _):
-            res = self._run(
-                exec_args,
-                cwd=req.cwd,
-                env=exec_env,
-                timeout_s=req.timeout_s,
-                cancel=req.cancel,
-                stdout_path=log_dir / f"zcode-{req.role}-{stamp}.out",
-                stderr_path=log_dir / f"zcode-{req.role}-{stamp}.err",
+        overlay_path: Path | None = None
+        if self._runtime_overlay is not None or self.cfg.model:
+            base_p = (zcode_home / "v2" / "provider_config.json") if zcode_home else (ZCODE_HOME / "v2" / "provider_config.json")
+            overlay_doc = _build_zcode_overlay_config(
+                base_p,
+                model=self.cfg.model,
+                reasoning_level=self._level,
+                runtime_overlay=self._runtime_overlay,
             )
+            overlay_path = log_dir / f".zcode-provider-overlay-{uuid.uuid4().hex[:12]}.json"
+            atomic_write_0600(overlay_path, json.dumps(overlay_doc, indent=2) + "\n")
+            overrides["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = str(overlay_path)
+        try:
+            with isolated_execution(
+                args,
+                req.cwd,
+                os.environ,
+                overrides,
+                req.isolation,
+                log_dir=log_dir,
+            ) as (exec_args, exec_env, _):
+                res = self._run(
+                    exec_args,
+                    cwd=req.cwd,
+                    env=exec_env,
+                    timeout_s=req.timeout_s,
+                    cancel=req.cancel,
+                    stdout_path=log_dir / f"zcode-{req.role}-{stamp}.out",
+                    stderr_path=log_dir / f"zcode-{req.role}-{stamp}.err",
+                )
+        finally:
+            if overlay_path is not None:
+                overlay_path.unlink(missing_ok=True)
         parsed_out: dict = {}
         try:
             maybe_obj = json.loads(res.stdout) if res.stdout.lstrip().startswith("{") else {}
@@ -206,7 +305,9 @@ class ZCodeRunner:
         if session and active_db.exists():
             sel = read_model_selection(active_db, session) or {}
             level = (sel.get("options") or {}).get("reasoningLevel")
-            if kind is None and (sel.get("modelId") != self.cfg.model or level != self._level):
+            model_bad = bool(self.cfg.model and sel.get("modelId") != self.cfg.model)
+            level_bad = bool(self._level is not None and level != self._level)
+            if kind is None and (model_bad or level_bad):
                 kind, code = FailureKind.crash, "model_mismatch"
             tok = sum_token_usage(active_db, session, res.started_at)
             tin, tout, chit, cmiss = tok.input_tokens, tok.output_tokens, tok.cache_hit_tokens, tok.cache_miss_tokens
