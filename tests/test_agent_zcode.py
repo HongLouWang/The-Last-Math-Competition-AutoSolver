@@ -87,3 +87,90 @@ def test_per_task_db_sets_env(tmp_path: Path):
                     log_dir=tmp_path / "log")
     r.run(AgentRequest("prover", "p", ws, 60))
     assert seen["env"]["ZCODE_SESSION_DB_PATH"] == str(ws / ".tlmc" / "zcode-db.sqlite")
+
+
+def test_read_model_selection_ignores_synthetic_runtime_messages(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    db = tmp_path / "db.sqlite"
+    make_db(db, str(ws), level="max")
+    ms = int(NOW.timestamp() * 1000)
+    c = sqlite3.connect(db)
+    c.execute(
+        "insert into message values ('m_synth1', 'sess_new', ?, ?)",
+        (
+            ms + 3000,
+            json.dumps({
+                "role": "user",
+                "synthetic": True,
+                "semantics": {"origin": "agent_runtime", "kind": "system_reminder", "source": "environment"},
+                "modelSelection": {"providerId": "account:zai-individual-coding-plan", "modelId": "GLM-5.4"},
+            }),
+        ),
+    )
+    c.execute(
+        "insert into message values ('m_synth2', 'sess_new', ?, ?)",
+        (
+            ms + 4000,
+            json.dumps({
+                "role": "user",
+                "semantics": {"origin": "agent_runtime", "kind": "background_notification"},
+                "modelSelection": {"providerId": "account:zai-individual-coding-plan", "modelId": "GLM-5.4"},
+            }),
+        ),
+    )
+    c.commit()
+    c.close()
+
+    assert read_model_selection(db, "sess_new")["options"]["reasoningLevel"] == "max"
+
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=db, log_dir=log_dir)
+    res = r.run(AgentRequest("prover", "do it", ws, 60, resume_session="sess_new"))
+    assert res.ok is True
+    assert res.failure is None
+
+
+def test_read_model_selection_uses_latest_real_user_turn_on_resume(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    db = tmp_path / "db.sqlite"
+    make_db(db, str(ws), level="max")
+    ms = int(NOW.timestamp() * 1000)
+    c = sqlite3.connect(db)
+    c.execute(
+        "insert into message values ('m_resume', 'sess_new', ?, ?)",
+        (
+            ms + 3000,
+            json.dumps({
+                "role": "user",
+                "semantics": {"origin": "real_user", "kind": "user_prompt"},
+                "modelSelection": {
+                    "providerId": "account:zai-individual-coding-plan",
+                    "modelId": "GLM-5.4",
+                    "options": {"reasoningLevel": "high"},
+                },
+            }),
+        ),
+    )
+    c.execute(
+        "insert into message values ('m_todo', 'sess_new', ?, ?)",
+        (
+            ms + 4000,
+            json.dumps({
+                "role": "user",
+                "synthetic": True,
+                "semantics": {"origin": "agent_runtime", "kind": "todo_reminder"},
+                "modelSelection": {
+                    "providerId": "account:zai-individual-coding-plan",
+                    "modelId": "GLM-5.4",
+                    "options": {"reasoningLevel": "max"},
+                },
+            }),
+        ),
+    )
+    c.commit()
+    c.close()
+
+    assert read_model_selection(db, "sess_new")["options"]["reasoningLevel"] == "high"

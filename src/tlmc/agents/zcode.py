@@ -38,15 +38,51 @@ def find_session_for_cwd(db: Path, cwd: Path, since: datetime) -> str | None:
     return row[0] if row else None
 
 
+def _is_real_user_message(m: dict) -> bool:
+    if m.get("role") != "user":
+        return False
+    if bool(m.get("synthetic")):
+        return False
+    semantics = m.get("semantics")
+    if isinstance(semantics, dict) and semantics.get("origin") is not None and semantics.get("origin") != "real_user":
+        return False
+    return True
+
+
+def _extract_model_selection(m: dict) -> dict | None:
+    raw = m.get("modelSelection")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    sel = dict(raw)
+    if not (sel.get("options") or {}).get("reasoningLevel"):
+        model_meta = m.get("model")
+        if isinstance(model_meta, dict) and isinstance(model_meta.get("variant"), str) and model_meta["variant"]:
+            opts = dict(sel.get("options") or {})
+            opts["reasoningLevel"] = model_meta["variant"]
+            sel["options"] = opts
+    return sel
+
+
 def read_model_selection(db: Path, session_id: str) -> dict | None:
     with _ro(db) as c:
         rows = c.execute("select data from message where session_id = ? order by time_created desc",
                          (session_id,)).fetchall()
+    synthetic_fallback: dict | None = None
     for (data,) in rows:
         m = json.loads(data)
-        if m.get("role") == "user" and m.get("modelSelection"):
-            return m["modelSelection"]
-    return None
+        if m.get("role") != "user":
+            continue
+        sel = _extract_model_selection(m)
+        if sel is None:
+            continue
+        if _is_real_user_message(m):
+            return sel
+        if synthetic_fallback is None or (
+            (sel.get("options") or {}).get("reasoningLevel")
+            and not (synthetic_fallback.get("options") or {}).get("reasoningLevel")
+        ):
+            synthetic_fallback = sel
+    return synthetic_fallback
 
 
 def sum_tokens(db: Path, session_id: str, since: datetime) -> tuple[int, int]:
