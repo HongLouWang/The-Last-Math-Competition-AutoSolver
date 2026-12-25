@@ -245,3 +245,6 @@ compose.override.yaml
 docker-compose.override.yml
 
 /net-commander
+
+# macOS
+.DS_Store
