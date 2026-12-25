@@ -170,6 +170,8 @@ class AgentRun(Base):
     failure_code: Mapped[str | None] = mapped_column(String(16))
     input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_hit_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_miss_tokens: Mapped[int | None] = mapped_column(BigInteger)
     started_at: Mapped[datetime] = mapped_column(TS)
     ended_at: Mapped[datetime | None] = mapped_column(TS)
     archive_path: Mapped[str | None] = mapped_column(Text)

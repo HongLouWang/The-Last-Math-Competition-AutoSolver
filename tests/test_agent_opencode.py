@@ -81,3 +81,44 @@ def test_opencode_runner_classifies_failures(tmp_path: Path):
 
     sid, tin, tout, txt, errs = parse_opencode_jsonl("not json\n")
     assert (sid, tin, tout, txt, errs) == (None, None, None, "", [])
+
+
+def test_opencode_runner_records_cache_hit_and_miss_tokens(tmp_path: Path):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+    jsonl = "\n".join([
+        json.dumps({"type": "step_start", "sessionID": "ses_oc_cache"}),
+        json.dumps({
+            "type": "step_finish",
+            "sessionID": "ses_oc_cache",
+            "part": {
+                "tokens": {
+                    "total": 1100,
+                    "input": 1000,
+                    "output": 100,
+                    "cache": {"read": 800, "write": 0},
+                }
+            },
+        }),
+        json.dumps({
+            "type": "step_finish",
+            "sessionID": "ses_oc_cache",
+            "part": {
+                "tokens": {
+                    "total": 2650,
+                    "input": 50,
+                    "output": 100,
+                    "cache": {"read": 2000, "write": 500},
+                }
+            },
+        }),
+    ])
+    res = OpenCodeRunner(
+        runner=lambda args, **kw: CmdResult(args, 0, jsonl, "", False, False, now, now)
+    ).run(AgentRequest("prover", "prove", tmp_path, 60))
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        1050,
+        200,
+        2800,
+        750,
+    )

@@ -73,3 +73,24 @@ def test_mcode_runner_classifies_failures(tmp_path: Path):
         runner=lambda args, **kw: CmdResult(args, 0, '{"status":"failed","error":"internal crash"}', "", False, False, now, now)
     ).run(AgentRequest("prover", "p", tmp_path, 60))
     assert res_f.failure == FailureKind.crash and res_f.failure_code == "mcode_failed"
+
+
+def test_mcode_runner_records_cache_hit_and_miss_tokens(tmp_path: Path):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+    jsonl = "\n".join([
+        json.dumps({"type": "thread.started", "sessionId": "mc_cache"}),
+        json.dumps({
+            "type": "turn.completed",
+            "usage": {"inputTokens": 600, "outputTokens": 90, "cacheReadTokens": 450},
+        }),
+    ])
+    res = MCodeRunner(
+        runner=lambda args, **kw: CmdResult(args, 0, jsonl, "", False, False, now, now)
+    ).run(AgentRequest("prover", "p", tmp_path, 60))
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        600,
+        90,
+        450,
+        150,
+    )

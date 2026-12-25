@@ -144,6 +144,7 @@ class Worker:
                            exit_code=res.exit_code, timed_out=res.failure == FailureKind.timeout,
                            failure_kind=res.failure, failure_code=res.failure_code,
                            input_tokens=res.input_tokens, output_tokens=res.output_tokens,
+                           cache_hit_tokens=res.cache_hit_tokens, cache_miss_tokens=res.cache_miss_tokens,
                            started_at=res.started_at, ended_at=res.ended_at)
             s.add(run)
             s.flush()

@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError
@@ -20,11 +20,9 @@ CODEX_QUOTA_RE = re.compile(
 CODEX_RATE_RE = re.compile(r"rate_limit_exceeded|429 Too Many Requests|rate limit", re.I)
 
 
-def parse_codex_jsonl(stdout: str) -> tuple[str | None, int | None, int | None, str, list[str]]:
+def parse_codex_output(stdout: str) -> tuple[str | None, TokenUsage, str, list[str]]:
     thread_id: str | None = None
-    tin = 0
-    tout = 0
-    has_usage = False
+    usage = TokenUsageAccumulator()
     last_msg = ""
     errors: list[str] = []
     for line in stdout.splitlines():
@@ -39,9 +37,7 @@ def parse_codex_jsonl(stdout: str) -> tuple[str | None, int | None, int | None, 
         if typ == "thread.started" and ev.get("thread_id"):
             thread_id = str(ev["thread_id"])
         elif typ == "turn.completed" and isinstance(ev.get("usage"), dict):
-            has_usage = True
-            tin += int(ev["usage"].get("input_tokens") or 0)
-            tout += int(ev["usage"].get("output_tokens") or 0)
+            usage.add(ev["usage"], input_includes_cache=True)
         elif typ == "item.completed" and isinstance(ev.get("item"), dict):
             item = ev["item"]
             if item.get("type") == "agent_message" and item.get("text"):
@@ -49,7 +45,12 @@ def parse_codex_jsonl(stdout: str) -> tuple[str | None, int | None, int | None, 
         elif typ in ("error", "turn.failed"):
             msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)
             errors.append(str(msg))
-    return thread_id, (tin if has_usage else None), (tout if has_usage else None), last_msg, errors
+    return thread_id, usage.result(), last_msg, errors
+
+
+def parse_codex_jsonl(stdout: str) -> tuple[str | None, int | None, int | None, str, list[str]]:
+    thread_id, tok, last_msg, errors = parse_codex_output(stdout)
+    return thread_id, tok.input_tokens, tok.output_tokens, last_msg, errors
 
 
 class CodexRunner:
@@ -126,7 +127,7 @@ class CodexRunner:
                 stdout_path=log_dir / f"codex-{req.role}-{stamp}.out",
                 stderr_path=log_dir / f"codex-{req.role}-{stamp}.err",
             )
-        thread_id, tin, tout, parsed_msg, errors = parse_codex_jsonl(res.stdout)
+        thread_id, tok, parsed_msg, errors = parse_codex_output(res.stdout)
         session = req.resume_session or thread_id
         output = last_msg_path.read_text(encoding="utf-8") if last_msg_path.is_file() else parsed_msg
         kind = code = reset = None
@@ -143,4 +144,5 @@ class CodexRunner:
             elif res.returncode != 0:
                 kind, code = FailureKind.crash, f"exit_{res.returncode}"
         return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
-                           output, res.started_at, res.ended_at, tin, tout)
+                           output, res.started_at, res.ended_at, tok.input_tokens, tok.output_tokens,
+                           tok.cache_hit_tokens, tok.cache_miss_tokens)

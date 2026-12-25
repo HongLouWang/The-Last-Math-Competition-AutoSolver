@@ -90,6 +90,8 @@ def _serialize_run(
         "failure_code": run.failure_code,
         "input_tokens": run.input_tokens,
         "output_tokens": run.output_tokens,
+        "cache_hit_tokens": run.cache_hit_tokens,
+        "cache_miss_tokens": run.cache_miss_tokens,
         "started_at": _iso(run.started_at),
         "ended_at": _iso(run.ended_at),
         "archived": bool(run.archived),

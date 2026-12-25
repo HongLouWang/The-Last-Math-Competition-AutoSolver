@@ -95,3 +95,29 @@ def test_claudecode_runner_classifies_is_error_quota_rate_and_crash(tmp_path: Pa
         ),
     ).run(AgentRequest("prover", "p", tmp_path, 60))
     assert res_c.failure == FailureKind.crash and res_c.failure_code == "claude_err"
+
+
+def test_claudecode_runner_records_anthropic_cache_hit_and_miss_tokens(tmp_path: Path):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+    payload = {
+        "session_id": "cc_cache",
+        "is_error": False,
+        "result": "DONE",
+        "usage": {
+            "input_tokens": 25,
+            "cache_creation_input_tokens": 1200,
+            "cache_read_input_tokens": 5000,
+            "output_tokens": 180,
+        },
+    }
+    res = ClaudeCodeRunner(
+        binary="claude",
+        runner=lambda args, **kw: CmdResult(args, 0, json.dumps(payload), "", False, False, now, now),
+    ).run(AgentRequest("prover", "p", tmp_path, 60))
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        25,
+        180,
+        5000,
+        1225,
+    )

@@ -33,9 +33,33 @@ def test_success_and_command(tmp_path: Path):
     res = r.run(AgentRequest("reviewer", "review", tmp_path, 3600))
     assert res.ok and res.session_id == "c-1" and res.output_text == "{\"pass\": true}"
     assert (res.input_tokens, res.output_tokens) == (10, 3)
+    assert (res.cache_hit_tokens, res.cache_miss_tokens) == (None, None)
     a = run.args
     assert a[a.index("--model") + 1] == "gemini-4-carbon-high" and "--effort" not in a
     assert a[a.index("--print-timeout") + 1] == "3600s" and "--project" in a
+
+
+def test_agy_records_cache_hit_and_miss_tokens(tmp_path: Path):
+    payload = {
+        "conversation_id": "c-2",
+        "status": "SUCCESS",
+        "response": "{\"pass\": true}",
+        "usage": {
+            "input_tokens": 12993,
+            "output_tokens": 121,
+            "cache_read_tokens": 10000,
+            "total_tokens": 13114,
+        },
+    }
+    res = AgyRunner(ReviewerCfg(), tmp_path / "schema.json", runner=fake(json.dumps(payload))).run(
+        AgentRequest("reviewer", "review", tmp_path, 3600)
+    )
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        12993,
+        121,
+        10000,
+        2993,
+    )
 
 
 class Probe:

@@ -98,6 +98,8 @@ def _seed_data(engine):
                 exit_code=0,
                 input_tokens=100,
                 output_tokens=50,
+                cache_hit_tokens=80,
+                cache_miss_tokens=20,
                 started_at=now,
                 ended_at=now,
                 archived=True,
@@ -116,6 +118,8 @@ def _seed_data(engine):
                 exit_code=0,
                 input_tokens=40,
                 output_tokens=20,
+                cache_hit_tokens=0,
+                cache_miss_tokens=40,
                 started_at=now,
                 ended_at=now,
                 archived=True,
@@ -170,8 +174,10 @@ def test_ctx_runs_filters_pagination_and_validation(ctx_env):
     assert [r["id"] for r in all_runs["items"]] == [8, 7]
     assert all_runs["items"][0]["account_name"] is None
     assert all_runs["items"][0]["step_count"] == 1
+    assert (all_runs["items"][0]["cache_hit_tokens"], all_runs["items"][0]["cache_miss_tokens"]) == (0, 40)
     assert all_runs["items"][1]["account_name"] == "glm-1"
     assert all_runs["items"][1]["step_count"] == 3
+    assert (all_runs["items"][1]["cache_hit_tokens"], all_runs["items"][1]["cache_miss_tokens"]) == (80, 20)
 
     by_task = ACTIONS["ctx.runs"].handler(ctx_env, ACTIONS["ctx.runs"].model(task_id=str(tid1)), "session-1")
     assert by_task["total"] == 1
@@ -206,6 +212,7 @@ def test_ctx_steps_ordering_truncation_and_404(ctx_env):
     steps = ACTIONS["ctx.steps"].handler(ctx_env, ACTIONS["ctx.steps"].model(run_id=7), "session-1")
     assert steps["run"]["id"] == 7
     assert steps["run"]["account_name"] == "glm-1"
+    assert (steps["run"]["cache_hit_tokens"], steps["run"]["cache_miss_tokens"]) == (80, 20)
     assert steps["total"] == 3
     assert [s["step_idx"] for s in steps["items"]] == [0, 1, 2]
     assert steps["items"][0]["truncated"] is False

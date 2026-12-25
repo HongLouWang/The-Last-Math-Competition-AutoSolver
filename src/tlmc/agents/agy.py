@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, parse_usage_tokens
 from tlmc.config import ReviewerCfg
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
@@ -107,7 +107,7 @@ class AgyRunner:
             )
         parsed = parse_print_result(res.stdout)
         session = parsed.get("conversation_id") if parsed else None
-        usage = (parsed or {}).get("usage") or {}
+        tok = parse_usage_tokens((parsed or {}).get("usage"), input_includes_cache=True)
         kind = code = reset = None
         if res.interrupted:
             kind = FailureKind.interrupted
@@ -121,4 +121,5 @@ class AgyRunner:
                 kind, code = FailureKind.crash, f"exit_{res.returncode}"
         return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
                            response_text(parsed) if parsed else "", res.started_at, res.ended_at,
-                           usage.get("input_tokens"), usage.get("output_tokens"))
+                           tok.input_tokens, tok.output_tokens,
+                           tok.cache_hit_tokens, tok.cache_miss_tokens)

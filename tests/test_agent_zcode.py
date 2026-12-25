@@ -4,7 +4,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tlmc.agents.base import AgentRequest, FailureKind
-from tlmc.agents.zcode import ZCodeRunner, classify_zcode, find_session_for_cwd, read_model_selection, sum_tokens
+from tlmc.agents.zcode import (
+    ZCodeRunner,
+    classify_zcode,
+    find_session_for_cwd,
+    read_model_selection,
+    sum_token_usage,
+    sum_tokens,
+)
 from tlmc.config import ProverCfg
 from tlmc.proc import CmdResult
 
@@ -174,3 +181,51 @@ def test_read_model_selection_uses_latest_real_user_turn_on_resume(tmp_path: Pat
     c.close()
 
     assert read_model_selection(db, "sess_new")["options"]["reasoningLevel"] == "high"
+
+
+def test_zcode_records_cache_hit_and_miss_tokens(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    db = tmp_path / "db.sqlite"
+    make_db(db, str(ws), level="max")
+    ms = int(NOW.timestamp() * 1000)
+    c = sqlite3.connect(db)
+    c.execute("delete from part")
+    c.execute(
+        "insert into part values ('p1', 'm2', 'sess_new', ?, ?)",
+        (
+            ms + 2000,
+            json.dumps({
+                "type": "step-finish",
+                "tokens": {
+                    "total": 377110,
+                    "input": 375870,
+                    "output": 1240,
+                    "reasoning": 0,
+                    "cache": {"read": 372800, "write": 0},
+                },
+            }),
+        ),
+    )
+    c.commit()
+    c.close()
+
+    tok = sum_token_usage(db, "sess_new", NOW)
+    assert (tok.input_tokens, tok.output_tokens, tok.cache_hit_tokens, tok.cache_miss_tokens) == (
+        375870,
+        1240,
+        372800,
+        3070,
+    )
+
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=db, log_dir=log_dir)
+    res = r.run(AgentRequest("prover", "do it", ws, 60, resume_session="sess_new"))
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        375870,
+        1240,
+        372800,
+        3070,
+    )

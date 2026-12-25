@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError
@@ -20,7 +20,7 @@ MCODE_QUOTA_RE = re.compile(
 MCODE_RATE_RE = re.compile(r"rate_limit|rate.?limit|429 Too Many Requests|\b429\b", re.I)
 
 
-def _extract_mcode_usage(obj: dict) -> tuple[int, int, bool]:
+def _extract_mcode_usage_dict(obj: dict) -> dict | None:
     u = obj.get("usage")
     if not isinstance(u, dict):
         u = obj.get("tokens")
@@ -28,34 +28,24 @@ def _extract_mcode_usage(obj: dict) -> tuple[int, int, bool]:
         part = obj.get("part")
         if isinstance(part, dict):
             u = part.get("usage") or part.get("tokens")
-    if not isinstance(u, dict):
-        return 0, 0, False
-    tin = int(u.get("inputTokens") or u.get("input_tokens") or u.get("input") or 0)
-    tout = int(u.get("outputTokens") or u.get("output_tokens") or u.get("output") or 0)
-    return tin, tout, True
+    return u if isinstance(u, dict) else None
 
 
-def parse_mcode_output(stdout: str) -> tuple[str | None, int | None, int | None, str, list[str], bool]:
+def parse_mcode_stream(stdout: str) -> tuple[str | None, TokenUsage, str, list[str], bool]:
     """Parse `mcode exec` single JSON envelope or `stream-json` JSONL stream."""
     session_id: str | None = None
-    tin = 0
-    tout = 0
-    has_usage = False
+    usage = TokenUsageAccumulator()
     last_text = ""
     errors: list[str] = []
     failed = False
 
     def _consume(ev: dict) -> None:
-        nonlocal session_id, tin, tout, has_usage, last_text, failed
+        nonlocal session_id, last_text, failed
         sid = ev.get("sessionId") or ev.get("session_id") or ev.get("sessionID")
         if sid:
             session_id = str(sid)
 
-        it, ot, found = _extract_mcode_usage(ev)
-        if found:
-            has_usage = True
-            tin += it
-            tout += ot
+        usage.add(_extract_mcode_usage_dict(ev))
 
         status = ev.get("status")
         if status == "failed":
@@ -95,7 +85,7 @@ def parse_mcode_output(stdout: str) -> tuple[str | None, int | None, int | None,
             obj = json.loads(stripped)
             if isinstance(obj, dict):
                 _consume(obj)
-                return session_id, (tin if has_usage else None), (tout if has_usage else None), last_text, errors, failed
+                return session_id, usage.result(), last_text, errors, failed
         except json.JSONDecodeError:
             pass
 
@@ -110,7 +100,12 @@ def parse_mcode_output(stdout: str) -> tuple[str | None, int | None, int | None,
         if isinstance(ev, dict):
             _consume(ev)
 
-    return session_id, (tin if has_usage else None), (tout if has_usage else None), last_text, errors, failed
+    return session_id, usage.result(), last_text, errors, failed
+
+
+def parse_mcode_output(stdout: str) -> tuple[str | None, int | None, int | None, str, list[str], bool]:
+    session_id, tok, last_text, errors, failed = parse_mcode_stream(stdout)
+    return session_id, tok.input_tokens, tok.output_tokens, last_text, errors, failed
 
 
 class MCodeRunner:
@@ -186,7 +181,7 @@ class MCodeRunner:
                 stdout_path=log_dir / f"mcode-{req.role}-{stamp}.out",
                 stderr_path=log_dir / f"mcode-{req.role}-{stamp}.err",
             )
-        session_id, tin, tout, output, errors, failed = parse_mcode_output(res.stdout)
+        session_id, tok, output, errors, failed = parse_mcode_stream(res.stdout)
         session = req.resume_session or session_id
         kind = code = reset = None
         if res.interrupted:
@@ -213,6 +208,8 @@ class MCodeRunner:
             output,
             res.started_at,
             res.ended_at,
-            tin,
-            tout,
+            tok.input_tokens,
+            tok.output_tokens,
+            tok.cache_hit_tokens,
+            tok.cache_miss_tokens,
         )

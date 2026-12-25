@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, parse_usage_tokens
 from tlmc.isolation import isolated_execution
 from tlmc.paths import templates_dir
 from tlmc.proc import Runner, run_cmd
@@ -150,9 +150,7 @@ class ClaudeCodeRunner:
             )
         parsed = parse_claude_result(res.stdout)
         session = req.resume_session or (str(parsed["session_id"]) if parsed and parsed.get("session_id") else None)
-        usage = (parsed or {}).get("usage") or {}
-        tin = int(usage["input_tokens"]) if usage.get("input_tokens") is not None else None
-        tout = int(usage["output_tokens"]) if usage.get("output_tokens") is not None else None
+        tok = parse_usage_tokens((parsed or {}).get("usage"), input_includes_cache=False)
         kind = code = reset = None
         if res.interrupted:
             kind = FailureKind.interrupted
@@ -182,6 +180,8 @@ class ClaudeCodeRunner:
             claude_response_text(parsed) if parsed else "",
             res.started_at,
             res.ended_at,
-            tin,
-            tout,
+            tok.input_tokens,
+            tok.output_tokens,
+            tok.cache_hit_tokens,
+            tok.cache_miss_tokens,
         )

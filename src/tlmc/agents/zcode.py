@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.config import ProverCfg
 from tlmc.isolation import isolated_execution
 from tlmc.proc import CmdResult, Runner, run_cmd
@@ -85,17 +85,26 @@ def read_model_selection(db: Path, session_id: str) -> dict | None:
     return synthetic_fallback
 
 
-def sum_tokens(db: Path, session_id: str, since: datetime) -> tuple[int, int]:
-    tin = tout = 0
+def sum_token_usage(db: Path, session_id: str, since: datetime) -> TokenUsage:
+    usage = TokenUsageAccumulator()
     with _ro(db) as c:
         for (data,) in c.execute("select data from part where session_id = ? and time_created >= ?",
                                  (session_id, _ms(since))):
             p = json.loads(data)
             if p.get("type") == "step-finish":
-                tok = p.get("tokens") or {}
-                tin += int(tok.get("input") or 0)
-                tout += int(tok.get("output") or 0)
-    return tin, tout
+                usage.add(p.get("tokens"))
+    res = usage.result()
+    return TokenUsage(
+        input_tokens=res.input_tokens or 0,
+        output_tokens=res.output_tokens or 0,
+        cache_hit_tokens=res.cache_hit_tokens,
+        cache_miss_tokens=res.cache_miss_tokens,
+    )
+
+
+def sum_tokens(db: Path, session_id: str, since: datetime) -> tuple[int, int]:
+    tok = sum_token_usage(db, session_id, since)
+    return tok.input_tokens or 0, tok.output_tokens or 0
 
 
 def classify_zcode(res: CmdResult, failures: list[dict]) -> tuple[FailureKind | None, str | None, datetime | None]:
@@ -193,13 +202,14 @@ class ZCodeRunner:
         session = req.resume_session or parsed_out.get("sessionId") or find_session_for_cwd(active_db, req.cwd, res.started_at)
         failures = scan_zcode_failures(active_log_dir, res.started_at - timedelta(seconds=5), session) if session else []
         kind, code, reset = classify_zcode(res, failures)
-        tin = tout = None
+        tin = tout = chit = cmiss = None
         if session and active_db.exists():
             sel = read_model_selection(active_db, session) or {}
             level = (sel.get("options") or {}).get("reasoningLevel")
             if kind is None and (sel.get("modelId") != self.cfg.model or level != self._level):
                 kind, code = FailureKind.crash, "model_mismatch"
-            tin, tout = sum_tokens(active_db, session, res.started_at)
+            tok = sum_token_usage(active_db, session, res.started_at)
+            tin, tout, chit, cmiss = tok.input_tokens, tok.output_tokens, tok.cache_hit_tokens, tok.cache_miss_tokens
         output_text = parsed_out["response"] if isinstance(parsed_out.get("response"), str) else res.stdout
         return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
-                           output_text, res.started_at, res.ended_at, tin, tout)
+                           output_text, res.started_at, res.ended_at, tin, tout, chit, cmiss)

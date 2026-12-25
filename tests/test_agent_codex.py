@@ -63,3 +63,35 @@ def test_codex_runner_classifies_quota_and_rate_limit(tmp_path: Path):
 
     res2 = CodexRunner(runner=rl_run).run(AgentRequest("prover", "hi", tmp_path, 60))
     assert res2.failure == FailureKind.rate_limit
+
+
+def test_codex_runner_accumulates_cache_hit_and_miss_tokens(tmp_path: Path):
+    now = datetime(2026, 12, 23, 3, 0, tzinfo=UTC)
+
+    def multi_turn(args, **kw):
+        jsonl = "\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "thr_cache"}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1000, "output_tokens": 100}}),
+            json.dumps({
+                "type": "turn.completed",
+                "usage": {"input_tokens": 1500, "cached_input_tokens": 900, "output_tokens": 200},
+            }),
+            json.dumps({
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": 2000,
+                    "input_tokens_details": {"cached_tokens": 1700},
+                    "output_tokens": 50,
+                },
+            }),
+        ])
+        return CmdResult(args, 0, jsonl, "", False, False, now, now)
+
+    res = CodexRunner(runner=multi_turn).run(AgentRequest("prover", "prove", tmp_path, 60))
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        4500,
+        350,
+        2600,
+        1900,
+    )

@@ -399,8 +399,14 @@ def ctx_show(run_id: int, steps: str | None = typer.Option(None, "--steps", help
     if run is None:
         typer.echo(f"agent run {run_id} not found")
         raise typer.Exit(code=1)
+    tok_parts = []
+    if run.input_tokens is not None or run.output_tokens is not None:
+        tok_parts.append(f"tokens={run.input_tokens or 0}in/{run.output_tokens or 0}out")
+    if run.cache_hit_tokens is not None or run.cache_miss_tokens is not None:
+        tok_parts.append(f"cache={run.cache_hit_tokens or 0}hit/{run.cache_miss_tokens or 0}miss")
+    tok_suffix = (" " + " ".join(tok_parts)) if tok_parts else ""
     typer.echo(f"run {run.id} {run.role}/{run.agent} session {run.session_id} task {run.task_id} "
-               f"round {run.round_n} archive {run.archive_path}")
+               f"round {run.round_n} archive {run.archive_path}{tok_suffix}")
     for st in rows:
         typer.echo(f"--- step {st.step_idx} [{st.kind}] {st.ts or ''}\n{st.content}")
 

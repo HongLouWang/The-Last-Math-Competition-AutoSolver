@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind
+from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError
@@ -20,7 +20,7 @@ OPENCODE_QUOTA_RE = re.compile(
 OPENCODE_RATE_RE = re.compile(r"rate_limit|rate.?limit|429 Too Many Requests|\b429\b", re.I)
 
 
-def _extract_tokens(obj: dict) -> tuple[int, int, bool]:
+def _extract_tokens_dict(obj: dict) -> dict | None:
     tokens = obj.get("tokens")
     if not isinstance(tokens, dict):
         part = obj.get("part")
@@ -30,26 +30,20 @@ def _extract_tokens(obj: dict) -> tuple[int, int, bool]:
         usage = obj.get("usage")
         if isinstance(usage, dict):
             tokens = usage
-    if not isinstance(tokens, dict):
-        return 0, 0, False
-    tin = int(tokens.get("input") or tokens.get("input_tokens") or 0)
-    tout = int(tokens.get("output") or tokens.get("output_tokens") or 0)
-    return tin, tout, True
+    return tokens if isinstance(tokens, dict) else None
 
 
-def parse_opencode_jsonl(stdout: str) -> tuple[str | None, int | None, int | None, str, list[str]]:
+def parse_opencode_output(stdout: str) -> tuple[str | None, TokenUsage, str, list[str]]:
     """Parse `opencode run --format json` JSONL (or single JSON) output."""
     session_id: str | None = None
-    tin = 0
-    tout = 0
-    has_usage = False
+    usage = TokenUsageAccumulator()
     step_chunks: list[str] = []
     last_text = ""
     fallback_text = ""
     errors: list[str] = []
 
     def _consume(ev: dict) -> None:
-        nonlocal session_id, tin, tout, has_usage, step_chunks, last_text, fallback_text
+        nonlocal session_id, step_chunks, last_text, fallback_text
         sid = ev.get("sessionID") or ev.get("session_id") or ev.get("sessionId")
         if sid:
             session_id = str(sid)
@@ -69,11 +63,7 @@ def parse_opencode_jsonl(stdout: str) -> tuple[str | None, int | None, int | Non
                 step_chunks.append(chunk)
 
         if typ in ("step_finish", "step-finish") or ptyp in ("step_finish", "step-finish") or "usage" in ev:
-            it, ot, found = _extract_tokens(ev)
-            if found:
-                has_usage = True
-                tin += it
-                tout += ot
+            usage.add(_extract_tokens_dict(ev))
 
         if typ == "error":
             err = ev.get("error")
@@ -96,7 +86,7 @@ def parse_opencode_jsonl(stdout: str) -> tuple[str | None, int | None, int | Non
                 _consume(obj)
                 if step_chunks:
                     last_text = "".join(step_chunks)
-                return session_id, (tin if has_usage else None), (tout if has_usage else None), (last_text or fallback_text), errors
+                return session_id, usage.result(), (last_text or fallback_text), errors
         except json.JSONDecodeError:
             pass
 
@@ -113,7 +103,12 @@ def parse_opencode_jsonl(stdout: str) -> tuple[str | None, int | None, int | Non
 
     if step_chunks:
         last_text = "".join(step_chunks)
-    return session_id, (tin if has_usage else None), (tout if has_usage else None), (last_text or fallback_text), errors
+    return session_id, usage.result(), (last_text or fallback_text), errors
+
+
+def parse_opencode_jsonl(stdout: str) -> tuple[str | None, int | None, int | None, str, list[str]]:
+    session_id, tok, output, errors = parse_opencode_output(stdout)
+    return session_id, tok.input_tokens, tok.output_tokens, output, errors
 
 
 class OpenCodeRunner:
@@ -179,7 +174,7 @@ class OpenCodeRunner:
                 stdout_path=log_dir / f"opencode-{req.role}-{stamp}.out",
                 stderr_path=log_dir / f"opencode-{req.role}-{stamp}.err",
             )
-        session_id, tin, tout, output, errors = parse_opencode_jsonl(res.stdout)
+        session_id, tok, output, errors = parse_opencode_output(res.stdout)
         session = req.resume_session or session_id
         kind = code = reset = None
         if res.interrupted:
@@ -206,6 +201,8 @@ class OpenCodeRunner:
             output,
             res.started_at,
             res.ended_at,
-            tin,
-            tout,
+            tok.input_tokens,
+            tok.output_tokens,
+            tok.cache_hit_tokens,
+            tok.cache_miss_tokens,
         )
