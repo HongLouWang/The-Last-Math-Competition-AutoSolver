@@ -41,9 +41,9 @@
 
 | Topic | Decision |
 |---|---|
-| Runtime host | Existing container `The-Last-Math-Competition-AutoResolver` on `your-server.example` (host network, 12 cores, 31 GB RAM). |
-| PostgreSQL | Existing host Postgres container, database `RSI-The-Last-Math-Competition` (port 5433), schema `tlmc`. |
-| Redis | Existing host Redis at `127.0.0.1:6384`; all keys prefixed `tlmc:`. |
+| Runtime host | Dedicated Linux container on `your-server.example`. |
+| PostgreSQL | PostgreSQL 16 instance (default port `5432`), schema `tlmc`. |
+| Redis | Redis 7 instance at `127.0.0.1:6379`; all keys prefixed `tlmc:`. |
 | Secrets | `SK/sk.json` (git-ignored). Holds `pg_url`, `redis_url`, `github_token`, `zai_oauth_token`. Nothing secret in `config.json`, `AGENTS.md`, or this spec. |
 | Settings | `config.json` (committed). |
 | Language | Python 3.12 package `tlmc`; SQLAlchemy + Alembic; Typer CLI. |

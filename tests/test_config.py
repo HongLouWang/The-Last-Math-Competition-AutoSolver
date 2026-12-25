@@ -64,8 +64,8 @@ def test_per_role_quota_thresholds_default_and_override(tmp_path: Path):
 def test_secrets_are_masked(tmp_path: Path):
     p = tmp_path / "sk.json"
     p.write_text(json.dumps({
-        "pg_url": "postgresql://u:pw@h:5433/db",
-        "redis_url": "redis://:pw@127.0.0.1:6384/5",
+        "pg_url": "postgresql://u:pw@h:5432/db",
+        "redis_url": "redis://:pw@127.0.0.1:6379/5",
         "github_token": "ghp_secret",
         "unrelated_key": "ignored",
     }))
