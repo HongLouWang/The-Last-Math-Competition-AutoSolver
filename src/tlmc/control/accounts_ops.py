@@ -1,18 +1,44 @@
-"""Non-secret multi-account governance handlers for the Redis control channel."""
+"""Non-secret multi-account governance and onboarding handlers for the Redis control channel."""
 
 from __future__ import annotations
 
+import re
 import shutil
+import threading
 import uuid
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
-from tlmc.accounts.models import AccountRole, AuthRevokedError
+from tlmc.accounts.crypto import MasterKeyRing, ensure_master_key
+from tlmc.accounts.login_sessions import (
+    LoginSessionManager,
+    LoginSessionNotFoundError,
+    LoginSessionStateError,
+    TooManyLoginSessionsError,
+)
+from tlmc.accounts.models import (
+    ALL_PROVIDERS,
+    AccountRecord,
+    AccountRole,
+    AuthRevokedError,
+    BundleAccountEntry,
+    ProviderId,
+)
+from tlmc.accounts.onboarding import (
+    build_direct_credentials,
+    default_concurrency_for,
+    default_roles_for,
+    discover_ambient_entries,
+    extract_sandbox_login_credentials,
+    upsert_account_entry,
+)
 from tlmc.accounts.pool import AccountPool, row_to_record
-from tlmc.config import load_settings
+from tlmc.accounts.sandbox import SandboxManager
+from tlmc.config import load_secrets, load_settings, secrets_path
 from tlmc.control.registry import ControlError, register
 from tlmc.db.models import Account, AgentRun, Event, QuotaSnapshot, Round, Submission, Task
 from tlmc.db.repo import add_event
@@ -22,10 +48,17 @@ from tlmc.quota.base import QuotaReading
 from tlmc.wiring import build_account_pool
 
 _SAFE_META_KEYS: tuple[str, ...] = ("github_id", "fork_repo", "auth_mode", "has_zai_api_key")
+_ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_RESERVED_ACCOUNT_NAMES = frozenset({"import-ambient", "refresh-all", "login"})
+_LOGIN_MGR_LOCK = threading.Lock()
 
 
 class _StrictBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class EmptyAccountsBody(_StrictBody):
+    pass
 
 
 class AccountsListBody(_StrictBody):
@@ -66,6 +99,56 @@ class AccountRemoveBody(_StrictBody):
     purge_sandbox: bool = False
 
 
+class AccountsImportAmbientBody(_StrictBody):
+    prefix: str = Field("ambient", min_length=1, max_length=32)
+    overwrite: bool = True
+
+
+class AccountCreateBody(_StrictBody):
+    name: str = Field(..., min_length=1, max_length=64)
+    provider: ProviderId
+    roles: list[AccountRole] | None = None
+    priority: int = Field(100, ge=0)
+    max_concurrent: int | None = Field(None, ge=1)
+    weekly_min: float | None = Field(None, ge=0.0, le=1.0)
+    five_hour_min: float | None = Field(None, ge=0.0, le=1.0)
+    daily_token_limit: int | None = Field(None, ge=0)
+    weekly_token_limit: int | None = Field(None, ge=0)
+    daily_request_limit: int | None = Field(None, ge=0)
+    overwrite: bool = False
+    api_key: str | None = Field(None, max_length=4096)
+    oauth_token: str | None = Field(None, max_length=4096)
+    api_key_env: str | None = Field(None, max_length=64)
+    github_id: str | None = Field(None, max_length=128)
+    fork_repo: str | None = Field(None, max_length=200)
+
+
+class AccountLoginStartBody(_StrictBody):
+    name: str = Field(..., min_length=1, max_length=64)
+    provider: ProviderId
+    roles: list[AccountRole] | None = None
+    priority: int = Field(100, ge=0)
+    max_concurrent: int | None = Field(None, ge=1)
+    weekly_min: float | None = Field(None, ge=0.0, le=1.0)
+    five_hour_min: float | None = Field(None, ge=0.0, le=1.0)
+    daily_token_limit: int | None = Field(None, ge=0)
+    weekly_token_limit: int | None = Field(None, ge=0)
+    daily_request_limit: int | None = Field(None, ge=0)
+    overwrite: bool = True
+    zai_api_key: str | None = Field(None, max_length=4096)
+    region: Literal["cn", "global"] | None = None
+    target: str | None = Field(None, max_length=64)
+
+
+class AccountLoginSessionBody(_StrictBody):
+    session_id: str = Field(..., min_length=8, max_length=64)
+
+
+class AccountLoginInputBody(_StrictBody):
+    session_id: str = Field(..., min_length=8, max_length=64)
+    text: str = Field(..., min_length=1, max_length=4096)
+
+
 def _iso(val: Any) -> Any:
     if isinstance(val, datetime):
         return val.isoformat()
@@ -78,6 +161,11 @@ def _safe_metadata(meta: dict[str, Any] | None) -> dict[str, Any]:
     if not meta:
         return {}
     return {k: meta[k] for k in _SAFE_META_KEYS if k in meta}
+
+
+def _validate_account_name(name: str) -> None:
+    if not _ACCOUNT_NAME_RE.match(name) or name in _RESERVED_ACCOUNT_NAMES:
+        raise ControlError(422, "invalid_body", f"invalid account name: {name!r}")
 
 
 def _settings_for(ctx: Any):
@@ -105,6 +193,34 @@ def _pool_for(ctx: Any) -> AccountPool:
     return pool
 
 
+def _ensure_pool_with_keyring(ctx: Any) -> AccountPool:
+    sk_path = getattr(ctx, "secrets_path", None) or secrets_path()
+    key_spec = ensure_master_key(sk_path)
+    if getattr(ctx, "secrets", None) is not None:
+        try:
+            ctx.secrets = load_secrets(sk_path)
+        except Exception:  # noqa: BLE001
+            pass
+    pool = _pool_for(ctx)
+    if pool.keyring is None:
+        ring = MasterKeyRing.from_sources(None, key_spec, None)
+        pool.keyring = ring
+        pool.sandboxes = SandboxManager(accounts_dir(), ring, pool.leases)
+    return pool
+
+
+def _login_manager_for(ctx: Any) -> LoginSessionManager:
+    with _LOGIN_MGR_LOCK:
+        mgr = getattr(ctx, "login_sessions", None)
+        if mgr is None:
+            mgr = LoginSessionManager(accounts_dir() / ".staging")
+            try:
+                ctx.login_sessions = mgr
+            except Exception:  # noqa: BLE001
+                pass
+        return mgr
+
+
 def _serialize_readings(readings: list[QuotaReading] | None) -> list[dict[str, Any]]:
     return [
         {
@@ -118,7 +234,7 @@ def _serialize_readings(readings: list[QuotaReading] | None) -> list[dict[str, A
 
 
 def _serialize_account(
-    a: Account,
+    a: Account | AccountRecord,
     pool: AccountPool,
     now: datetime,
     *,
@@ -161,14 +277,23 @@ def _serialize_account(
     }
 
 
-def _probe_readings_safe(pool: AccountPool, a: Account) -> list[QuotaReading]:
-    if pool.keyring is None or a.status != "active":
+def _probe_readings_safe(pool: AccountPool, rec: AccountRecord) -> list[QuotaReading]:
+    if pool.keyring is None or rec.status != "active":
         return []
-    rec = row_to_record(a)
     try:
         return pool.get_quota_readings(rec, force=False) or []
     except Exception:  # noqa: BLE001 - isolate probe failures per account
         return []
+
+
+def _resolve_read_readings(pool: AccountPool, rec: AccountRecord) -> list[QuotaReading]:
+    if rec.status in ("active", "cooldown"):
+        cached = pool.get_cached_or_snapshot_readings(rec.id)
+        if cached is not None:
+            return cached
+    if rec.status == "active" and pool.keyring is not None:
+        return _probe_readings_safe(pool, rec)
+    return []
 
 
 @register("accounts.list", "read", AccountsListBody)
@@ -181,17 +306,17 @@ def handle_accounts_list(ctx: Any, body: AccountsListBody, _actor: str) -> dict[
             return {"mode": "single_account", "accounts": []}
 
         filtered = [
-            a
+            row_to_record(a)
             for a in rows
             if (not body.provider or a.provider == body.provider)
             and (not body.role or body.role in (a.roles or []))
             and (not body.status or a.status == body.status)
         ]
-        # Snapshot scalar attributes while session is open; probe readings cleanly.
-        items: list[dict[str, Any]] = []
-        for a in filtered:
-            readings = _probe_readings_safe(pool, a)
-            items.append(_serialize_account(a, pool, now, readings=readings))
+
+    items: list[dict[str, Any]] = []
+    for rec in filtered:
+        readings = _resolve_read_readings(pool, rec)
+        items.append(_serialize_account(rec, pool, now, readings=readings))
     return {"mode": "managed", "accounts": items}
 
 
@@ -203,6 +328,7 @@ def handle_accounts_get(ctx: Any, body: AccountGetBody, _actor: str) -> dict[str
         a = s.scalar(select(Account).where(Account.name == body.name))
         if a is None:
             raise ControlError(404, "not_found", f"account {body.name} not found")
+        rec = row_to_record(a)
 
         snaps = list(
             s.scalars(
@@ -244,8 +370,9 @@ def handle_accounts_get(ctx: Any, body: AccountGetBody, _actor: str) -> dict[str
             }
             for sn in snaps
         ]
-        readings = _probe_readings_safe(pool, a)
-        acct_out = _serialize_account(a, pool, now, readings=readings)
+
+    readings = _resolve_read_readings(pool, rec)
+    acct_out = _serialize_account(rec, pool, now, readings=readings)
 
     return {
         "account": acct_out,
@@ -289,22 +416,11 @@ def handle_accounts_disable(ctx: Any, body: AccountDisableBody, actor: str) -> d
     return {"account": acct_out}
 
 
-@register("accounts.refresh", "write", AccountNameBody)
-def handle_accounts_refresh(ctx: Any, body: AccountNameBody, actor: str) -> dict[str, Any]:
-    pool = _pool_for(ctx)
-    if pool.keyring is None:
-        raise ControlError(409, "no_keyring", "account master keyring is not configured")
-
-    now = utcnow()
-    with session_scope(ctx.engine) as s:
-        a = s.scalar(select(Account).where(Account.name == body.name))
-        if a is None:
-            raise ControlError(404, "not_found", f"account {body.name} not found")
-        rec = row_to_record(a)
-
+def _refresh_one_record(pool: AccountPool, rec: AccountRecord, now: datetime) -> tuple[bool, list[QuotaReading]]:
     adapter = pool.adapters.get(rec.provider)
     if adapter is None:
         raise ControlError(400, "unsupported_provider", f"unsupported provider {rec.provider}")
+    assert pool.keyring is not None
 
     home = None
     if rec.provider != "github" and pool.sandboxes is not None:
@@ -324,16 +440,35 @@ def handle_accounts_refresh(ctx: Any, body: AccountNameBody, actor: str) -> dict
     if out.refreshed:
         rec = pool._persist_rotated_creds(rec.id, rec.provider, out.credentials)
 
-    with session_scope(ctx.engine) as s:
+    with session_scope(pool.engine) as s:
         row = s.get(Account, rec.id)
         if row is not None:
             row.last_refreshed_at = now
             if out.token_expires_at is not None:
                 row.token_expires_at = out.token_expires_at
-        add_event(s, "ctl_accounts_refresh", {"actor": actor, "account": rec.name, "refreshed": bool(out.refreshed)})
+            if out.subject and not row.subject:
+                row.subject = out.subject
 
     readings = pool.get_quota_readings(rec, force=True) or []
+    return bool(out.refreshed), readings
+
+
+@register("accounts.refresh", "write", AccountNameBody)
+def handle_accounts_refresh(ctx: Any, body: AccountNameBody, actor: str) -> dict[str, Any]:
+    pool = _pool_for(ctx)
+    if pool.keyring is None:
+        raise ControlError(409, "no_keyring", "account master keyring is not configured")
+
+    now = utcnow()
     with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == body.name))
+        if a is None:
+            raise ControlError(404, "not_found", f"account {body.name} not found")
+        rec = row_to_record(a)
+
+    refreshed, readings = _refresh_one_record(pool, rec, now)
+    with session_scope(ctx.engine) as s:
+        add_event(s, "ctl_accounts_refresh", {"actor": actor, "account": rec.name, "refreshed": refreshed})
         row = s.get(Account, rec.id)
         if row is None:
             raise ControlError(404, "not_found", f"account {body.name} not found")
@@ -341,9 +476,322 @@ def handle_accounts_refresh(ctx: Any, body: AccountNameBody, actor: str) -> dict
 
     return {
         "account": acct_out,
-        "refreshed": bool(out.refreshed),
+        "refreshed": refreshed,
         "readings": acct_out["readings"],
     }
+
+
+@register("accounts.refresh_all", "write", EmptyAccountsBody)
+def handle_accounts_refresh_all(ctx: Any, _body: EmptyAccountsBody, actor: str) -> dict[str, Any]:
+    pool = _pool_for(ctx)
+    if pool.keyring is None:
+        raise ControlError(409, "no_keyring", "account master keyring is not configured")
+
+    now = utcnow()
+    with session_scope(ctx.engine) as s:
+        recs = [row_to_record(r) for r in s.scalars(select(Account).order_by(Account.priority, Account.name))]
+
+    refreshed_cnt = 0
+    errors: list[dict[str, str]] = []
+    readings_by_id: dict[uuid.UUID, list[QuotaReading]] = {}
+
+    for rec in recs:
+        if rec.status == "disabled":
+            continue
+        try:
+            was_refreshed, readings = _refresh_one_record(pool, rec, now)
+            if was_refreshed:
+                refreshed_cnt += 1
+            readings_by_id[rec.id] = readings
+        except ControlError as exc:
+            errors.append({"name": rec.name, "error": exc.detail})
+        except Exception as exc:  # noqa: BLE001 - isolate per-account refresh failure
+            errors.append({"name": rec.name, "error": str(exc) or type(exc).__name__})
+
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_accounts_refresh_all",
+            {"actor": actor, "refreshed_count": refreshed_cnt, "errors_count": len(errors)},
+        )
+        updated_recs = [row_to_record(r) for r in s.scalars(select(Account).order_by(Account.priority, Account.name))]
+
+    accounts_out = [
+        _serialize_account(
+            rec,
+            pool,
+            now,
+            readings=readings_by_id.get(rec.id, _resolve_read_readings(pool, rec)),
+        )
+        for rec in updated_recs
+    ]
+    return {
+        "accounts": accounts_out,
+        "refreshed_count": refreshed_cnt,
+        "errors": errors,
+    }
+
+
+@register("accounts.import_ambient", "write", AccountsImportAmbientBody)
+def handle_accounts_import_ambient(ctx: Any, body: AccountsImportAmbientBody, actor: str) -> dict[str, Any]:
+    settings = _settings_for(ctx)
+    pool = _ensure_pool_with_keyring(ctx)
+    assert pool.keyring is not None
+
+    home_dir = Path(getattr(ctx, "ambient_home", None) or Path.home())
+    sk_path = Path(getattr(ctx, "secrets_path", None) or secrets_path())
+    entries = discover_ambient_entries(
+        home_dir,
+        sk_path,
+        settings.github_id,
+        settings.fork_repo,
+        prefix=body.prefix,
+    )
+
+    z_db = home_dir / ".zcode" / "cli" / "db" / "db.sqlite"
+    imported: list[dict[str, Any]] = []
+    now = utcnow()
+    for entry in entries:
+        if not body.overwrite:
+            with session_scope(ctx.engine) as s:
+                if s.scalar(select(Account.id).where(Account.name == entry.name)) is not None:
+                    continue
+        rec = upsert_account_entry(
+            ctx.engine,
+            ctx.redis_state,
+            pool.keyring,
+            pool.adapters,
+            accounts_dir(),
+            entry,
+            overwrite=body.overwrite,
+            ambient_zcode_db=z_db if entry.provider == "zcode" else None,
+        )
+        readings = _probe_readings_safe(pool, rec)
+        imported.append(_serialize_account(rec, pool, now, readings=readings))
+
+    with session_scope(ctx.engine) as s:
+        has_any = s.scalar(select(Account.id).limit(1)) is not None
+        add_event(
+            s,
+            "ctl_accounts_import_ambient",
+            {
+                "actor": actor,
+                "prefix": body.prefix,
+                "overwrite": body.overwrite,
+                "count": len(imported),
+                "accounts": [item["name"] for item in imported],
+            },
+        )
+
+    return {
+        "mode": "managed" if has_any else "single_account",
+        "imported": imported,
+        "count": len(imported),
+    }
+
+
+def _persist_account_from_entry(
+    ctx: Any,
+    pool: AccountPool,
+    entry: BundleAccountEntry,
+    *,
+    overwrite: bool,
+    actor: str,
+    event_type: str,
+) -> dict[str, Any]:
+    assert pool.keyring is not None
+    rec = upsert_account_entry(
+        ctx.engine,
+        ctx.redis_state,
+        pool.keyring,
+        pool.adapters,
+        accounts_dir(),
+        entry,
+        overwrite=overwrite,
+    )
+    readings = _probe_readings_safe(pool, rec)
+    now = utcnow()
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            event_type,
+            {
+                "actor": actor,
+                "account": rec.name,
+                "provider": rec.provider,
+                "roles": list(rec.roles),
+            },
+        )
+        row = s.get(Account, rec.id)
+        target = row_to_record(row) if row is not None else rec
+    return _serialize_account(target, pool, now, readings=readings)
+
+
+@register("accounts.create", "write", AccountCreateBody)
+def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dict[str, Any]:
+    _validate_account_name(body.name)
+    if body.provider not in ALL_PROVIDERS:
+        raise ControlError(422, "invalid_body", f"unsupported provider {body.provider!r}")
+
+    with session_scope(ctx.engine) as s:
+        exists = s.scalar(select(Account.id).where(Account.name == body.name)) is not None
+    if exists and not body.overwrite:
+        raise ControlError(409, "already_exists", f"account {body.name} already exists")
+
+    settings = _settings_for(ctx)
+    eff_gh_id = body.github_id or (settings.github_id if body.provider == "github" else None)
+    eff_fork = body.fork_repo if body.fork_repo is not None else (settings.fork_repo if body.provider == "github" else None)
+
+    try:
+        creds, meta = build_direct_credentials(
+            body.provider,
+            api_key=body.api_key,
+            oauth_token=body.oauth_token,
+            api_key_env=body.api_key_env,
+            github_id=eff_gh_id,
+            fork_repo=eff_fork,
+        )
+    except ValueError as exc:
+        raise ControlError(422, "invalid_body", str(exc)) from exc
+
+    roles = list(body.roles) if body.roles is not None else default_roles_for(body.provider, has_fork=bool(eff_fork))
+    pool = _ensure_pool_with_keyring(ctx)
+    entry = BundleAccountEntry(
+        name=body.name,
+        provider=body.provider,
+        subject=None,
+        roles=roles,
+        priority=body.priority,
+        max_concurrent=body.max_concurrent or default_concurrency_for(body.provider),
+        weekly_min=body.weekly_min,
+        five_hour_min=body.five_hour_min,
+        daily_token_limit=body.daily_token_limit,
+        weekly_token_limit=body.weekly_token_limit,
+        daily_request_limit=body.daily_request_limit,
+        metadata_json=meta,
+        credentials=creds,
+    )
+    acct_out = _persist_account_from_entry(
+        ctx,
+        pool,
+        entry,
+        overwrite=body.overwrite,
+        actor=actor,
+        event_type="ctl_accounts_create",
+    )
+    return {"account": acct_out}
+
+
+@register("accounts.login.start", "write", AccountLoginStartBody)
+def handle_accounts_login_start(ctx: Any, body: AccountLoginStartBody, actor: str) -> dict[str, Any]:
+    _validate_account_name(body.name)
+    if body.provider == "github":
+        raise ControlError(422, "invalid_body", "github accounts must use direct PAT creation (accounts.create)")
+
+    with session_scope(ctx.engine) as s:
+        exists = s.scalar(select(Account.id).where(Account.name == body.name)) is not None
+    if exists and not body.overwrite:
+        raise ControlError(409, "already_exists", f"account {body.name} already exists")
+
+    pool = _ensure_pool_with_keyring(ctx)
+    mgr = _login_manager_for(ctx)
+    roles = list(body.roles) if body.roles is not None else default_roles_for(body.provider)
+
+    def _on_complete(staging_home: Path) -> dict[str, Any]:
+        creds, meta = extract_sandbox_login_credentials(
+            body.provider,
+            staging_home,
+            zai_api_key=body.zai_api_key,
+        )
+        entry = BundleAccountEntry(
+            name=body.name,
+            provider=body.provider,
+            subject=None,
+            roles=roles,
+            priority=body.priority,
+            max_concurrent=body.max_concurrent or default_concurrency_for(body.provider),
+            weekly_min=body.weekly_min,
+            five_hour_min=body.five_hour_min,
+            daily_token_limit=body.daily_token_limit,
+            weekly_token_limit=body.weekly_token_limit,
+            daily_request_limit=body.daily_request_limit,
+            metadata_json=meta,
+            credentials=creds,
+        )
+        return _persist_account_from_entry(
+            ctx,
+            pool,
+            entry,
+            overwrite=body.overwrite,
+            actor=actor,
+            event_type="ctl_accounts_login_complete",
+        )
+
+    try:
+        sess_info = mgr.start(
+            provider=body.provider,
+            account_name=body.name,
+            on_complete=_on_complete,
+            region=body.region,
+            target=body.target,
+        )
+    except FileNotFoundError as exc:
+        raise ControlError(409, "cli_unavailable", str(exc)) from exc
+    except TooManyLoginSessionsError as exc:
+        raise ControlError(429, "too_many_sessions", str(exc)) from exc
+
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_accounts_login_start",
+            {"actor": actor, "account": body.name, "provider": body.provider, "session_id": sess_info["session_id"]},
+        )
+    return sess_info
+
+
+@register("accounts.login.status", "read", AccountLoginSessionBody)
+def handle_accounts_login_status(ctx: Any, body: AccountLoginSessionBody, _actor: str) -> dict[str, Any]:
+    mgr = _login_manager_for(ctx)
+    try:
+        return mgr.get_status(body.session_id)
+    except LoginSessionNotFoundError as exc:
+        raise ControlError(404, "not_found", str(exc)) from exc
+
+
+@register("accounts.login.input", "write", AccountLoginInputBody)
+def handle_accounts_login_input(ctx: Any, body: AccountLoginInputBody, actor: str) -> dict[str, Any]:
+    mgr = _login_manager_for(ctx)
+    try:
+        res = mgr.send_input(body.session_id, body.text)
+    except LoginSessionNotFoundError as exc:
+        raise ControlError(404, "not_found", str(exc)) from exc
+    except LoginSessionStateError as exc:
+        raise ControlError(409, "session_not_running", str(exc)) from exc
+
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_accounts_login_input",
+            {"actor": actor, "session_id": body.session_id, "account": res.get("account_name")},
+        )
+    return res
+
+
+@register("accounts.login.cancel", "write", AccountLoginSessionBody)
+def handle_accounts_login_cancel(ctx: Any, body: AccountLoginSessionBody, actor: str) -> dict[str, Any]:
+    mgr = _login_manager_for(ctx)
+    try:
+        res = mgr.cancel(body.session_id)
+    except LoginSessionNotFoundError as exc:
+        raise ControlError(404, "not_found", str(exc)) from exc
+
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_accounts_login_cancel",
+            {"actor": actor, "session_id": body.session_id, "account": res.get("account_name")},
+        )
+    return res
 
 
 @register("accounts.set_limits", "write", AccountSetLimitsBody)

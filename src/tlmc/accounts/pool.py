@@ -60,6 +60,7 @@ class AccountPool:
         self.rs = redis_state
         self.keyring = keyring
         self.adapters = adapters
+        self._sandboxes_dir = sandboxes_dir
         self.leases = AccountLeaseStore(redis_state)
         self.sandboxes = SandboxManager(sandboxes_dir, keyring, self.leases) if keyring else None
         self._clock = clock
@@ -132,7 +133,12 @@ class AccountPool:
             )
             return int(d_row[0] or 0), int(w_tok or 0), int(d_row[1] or 0)
 
-    def get_quota_readings(self, acct: AccountRecord, force: bool = False) -> list[QuotaReading] | None:
+    def get_quota_readings(
+        self,
+        acct: AccountRecord,
+        force: bool = False,
+        min_ttl_s: int | None = None,
+    ) -> list[QuotaReading] | None:
         assert self.keyring is not None
         cache_key = f"quota:acct:{acct.id}"
         if not force:
@@ -154,7 +160,7 @@ class AccountPool:
         except QuotaProbeError as exc:
             log.warning("quota probe failed for account %s (%s): %s", acct.name, acct.provider, exc)
             return None
-        ttl = self._settings_fn().quota.cache_seconds
+        ttl = max(self._settings_fn().quota.cache_seconds, min_ttl_s or 0)
         self.rs.cache_set(cache_key, _dump(readings), ttl)
         now = self._clock()
         with session_scope(self.engine) as s:
@@ -167,6 +173,37 @@ class AccountPool:
                 for r in readings
             )
         return readings
+
+    def get_cached_or_snapshot_readings(
+        self,
+        account_id: uuid.UUID,
+        max_age_s: int | None = None,
+    ) -> list[QuotaReading] | None:
+        """Return cached Redis readings or recent DB QuotaSnapshot readings without live probing."""
+        cache_key = f"quota:acct:{account_id}"
+        cached = self.rs.cache_get(cache_key)
+        if cached is not None:
+            return _load(cached)
+        eff_age = max_age_s or max(self._settings_fn().accounts.refresh_interval_seconds * 3, 900)
+        cutoff = self._clock() - timedelta(seconds=eff_age)
+        with session_scope(self.engine) as s:
+            snaps = list(
+                s.scalars(
+                    select(QuotaSnapshot)
+                    .where(QuotaSnapshot.account_id == account_id, QuotaSnapshot.taken_at >= cutoff)
+                    .order_by(QuotaSnapshot.id.desc())
+                )
+            )
+        if not snaps:
+            return None
+        seen: set[str] = set()
+        latest: list[QuotaReading] = []
+        for sn in snaps:
+            if sn.window in seen:
+                continue
+            seen.add(sn.window)
+            latest.append(QuotaReading(sn.provider, sn.window, sn.remaining_fraction, sn.reset_at))
+        return latest or None
 
     def _persist_rotated_creds(self, account_id: uuid.UUID, provider: str, creds: dict) -> AccountRecord:
         assert self.keyring is not None

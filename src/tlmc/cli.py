@@ -677,10 +677,14 @@ def rework_status(
 def run_account_manager_cmd() -> None:
     from tlmc.config import load_settings
     from tlmc.services.account_manager import AccountManagerService, run_account_manager
-    from tlmc.wiring import build_account_pool
+    from tlmc.wiring import build_account_pool, build_keyring
 
     ctx, stop = _service_setup()
-    svc = AccountManagerService(build_account_pool(ctx), load_settings)
+    svc = AccountManagerService(
+        build_account_pool(ctx),
+        load_settings,
+        keyring_factory=lambda: build_keyring(ctx),
+    )
     run_account_manager(svc, stop)
 
 

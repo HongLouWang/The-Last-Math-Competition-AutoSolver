@@ -12,12 +12,15 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
+from tlmc.accounts.crypto import MasterKeyRing
 from tlmc.accounts.models import AuthRevokedError
 from tlmc.accounts.pool import AccountPool, row_to_record
+from tlmc.accounts.sandbox import SandboxManager
 from tlmc.config import Settings
 from tlmc.db.models import Account
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope, utcnow
+from tlmc.paths import accounts_dir
 from tlmc.services.loop import run_loop
 
 log = logging.getLogger(__name__)
@@ -39,13 +42,21 @@ class AccountManagerService:
         pool: AccountPool,
         settings_fn: Callable[[], Settings],
         clock: Callable[[], datetime] = utcnow,
+        keyring_factory: Callable[[], MasterKeyRing | None] | None = None,
     ):
         self.pool = pool
         self._settings_fn = settings_fn
         self._clock = clock
+        self._keyring_factory = keyring_factory
 
     def tick(self) -> AccountManagerReport:
         rep = AccountManagerReport()
+        if self.pool.keyring is None and self._keyring_factory is not None:
+            kr = self._keyring_factory()
+            if kr is not None:
+                self.pool.keyring = kr
+                sbx_dir = getattr(self.pool, "_sandboxes_dir", None) or accounts_dir()
+                self.pool.sandboxes = SandboxManager(sbx_dir, kr, self.pool.leases)
         if self.pool.keyring is None:
             return rep
         now = self._clock()
@@ -125,7 +136,11 @@ class AccountManagerService:
 
             # 3. Pre-warm remote quota snapshots for active accounts
             if rec.status == "active":
-                readings = self.pool.get_quota_readings(rec, force=True)
+                readings = self.pool.get_quota_readings(
+                    rec,
+                    force=True,
+                    min_ttl_s=cfg.refresh_interval_seconds + 60,
+                )
                 if readings:
                     rep.probed += 1
                 elif readings == []:

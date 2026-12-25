@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -280,15 +281,8 @@ def run_interactive_login_in_sandbox(
         env["MINIMAX_DATA_DIR"] = str(staging_home / ".minimax")
         if api_key:
             return {"auth_json": {}, "credentials_json": {}, "api_key": api_key.strip()}, {"auth_mode": "api_key"}
-        subprocess.run(["mcode", "login"], env=env, check=True)
-        auth_path = staging_home / ".minimax" / "auth.json"
-        cred_path = staging_home / ".minimax" / "credentials.json"
-        cfg_path = staging_home / ".minimax" / "config.yaml"
-        return {
-            "auth_json": json.loads(auth_path.read_text(encoding="utf-8")) if auth_path.is_file() else {},
-            "credentials_json": json.loads(cred_path.read_text(encoding="utf-8")) if cred_path.is_file() else {},
-            "config_yaml": cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else None,
-        }, {"auth_mode": "oauth"}
+        subprocess.run(["mcode", "login", "--no-browser"], env=env, check=True)
+        return extract_sandbox_login_credentials(provider, staging_home)
 
     if provider == "claudecode":
         from tlmc.agents.claudecode import resolve_claude_binary
@@ -298,11 +292,164 @@ def run_interactive_login_in_sandbox(
         if api_key:
             return {"credentials_json": {}, "api_key": api_key.strip()}, {"auth_mode": "api_key"}
         subprocess.run([resolve_claude_binary(), "auth", "login"], env=env, check=True)
-        cred_path = staging_home / ".claude" / ".credentials.json"
-        cfg_path = staging_home / ".claude.json"
+        return extract_sandbox_login_credentials(provider, staging_home)
+
+    raise ValueError(f"unsupported provider: {provider}")
+
+
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+
+def build_direct_credentials(
+    provider: ProviderId,
+    *,
+    api_key: str | None = None,
+    oauth_token: str | None = None,
+    api_key_env: str | None = None,
+    github_id: str | None = None,
+    fork_repo: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build non-interactive API-key, token, or PAT credentials for a provider."""
+    key = (api_key or "").strip()
+    otok = (oauth_token or "").strip()
+
+    if provider == "github":
+        gh_id = (github_id or "").strip()
+        if not key or not gh_id:
+            raise ValueError("github account creation requires api_key (PAT) and github_id")
+        fork = (fork_repo or "").strip() or None
+        creds: dict[str, Any] = {"token": key, "github_id": gh_id, "fork_repo": fork}
+        meta: dict[str, Any] = {"github_id": gh_id, "fork_repo": fork}
+        return creds, meta
+
+    if provider == "codex":
+        if not key:
+            raise ValueError("codex direct creation requires api_key")
+        creds = {
+            "auth_json": {
+                "auth_mode": "apikey",
+                "OPENAI_API_KEY": key,
+                "tokens": None,
+            }
+        }
+        return creds, {"auth_mode": "apikey"}
+
+    if provider == "claudecode":
+        if not key and not otok:
+            raise ValueError("claudecode direct creation requires api_key or oauth_token")
+        creds = {"credentials_json": {}}
+        if key:
+            creds["api_key"] = key
+        if otok:
+            creds["oauth_token"] = otok
+        auth_mode = "oauth_token" if (otok and not key) else "api_key"
+        return creds, {"auth_mode": auth_mode}
+
+    if provider == "mcode":
+        if not key:
+            raise ValueError("mcode direct creation requires api_key")
+        return {"auth_json": {}, "credentials_json": {}, "api_key": key}, {"auth_mode": "api_key"}
+
+    if provider == "opencode":
+        if not key:
+            raise ValueError("opencode direct creation requires api_key")
+        env_name = (api_key_env or "OPENCODE_API_KEY").strip()
+        if not _ENV_VAR_NAME_RE.match(env_name):
+            raise ValueError("api_key_env must match ^[A-Z][A-Z0-9_]{1,63}$")
         return {
-            "credentials_json": json.loads(cred_path.read_text(encoding="utf-8")) if cred_path.is_file() else {},
-            "claude_json": json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None,
+            "auth_json": {},
+            "api_key": key,
+            "api_key_env": env_name,
+        }, {"auth_mode": "api_key"}
+
+    if provider in ("zcode", "agy"):
+        raise ValueError(f"{provider} requires headless OAuth login")
+
+    raise ValueError(f"unsupported provider: {provider}")
+
+
+def extract_sandbox_login_credentials(
+    provider: ProviderId,
+    staging_home: Path,
+    *,
+    zai_api_key: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read and validate credential artifacts created by a headless CLI login."""
+    if provider == "zcode":
+        c_path = staging_home / ".zcode" / "v2" / "credentials.json"
+        p_path = staging_home / ".zcode" / "v2" / "provider_config.json"
+        if not c_path.is_file():
+            raise ValueError("zcode login completed without credentials.json")
+        cred_obj = json.loads(c_path.read_text(encoding="utf-8"))
+        if not cred_obj:
+            raise ValueError("zcode login wrote empty credentials.json")
+        p_obj = json.loads(p_path.read_text(encoding="utf-8")) if p_path.is_file() else {}
+        zkey = zai_api_key.strip() if zai_api_key and zai_api_key.strip() else None
+        return {
+            "credentials_json": cred_obj,
+            "provider_config_json": p_obj,
+            "cli_config_json": None,
+            "zai_api_key": zkey,
+        }, {"has_zai_api_key": bool(zkey)}
+
+    if provider == "agy":
+        tok_path = staging_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified"
+        if not tok_path.is_file():
+            raise ValueError("agy login completed without antigravity-oauth-token-unified")
+        tok_obj = json.loads(tok_path.read_text(encoding="utf-8"))
+        if not isinstance(tok_obj, dict) or not tok_obj.get("token"):
+            raise ValueError("agy login wrote invalid token file")
+        set_path = staging_home / ".gemini" / "antigravity-cli" / "settings.json"
+        set_obj = json.loads(set_path.read_text(encoding="utf-8")) if set_path.is_file() else None
+        return {"oauth_unified": tok_obj, "settings_json": set_obj}, {}
+
+    if provider == "codex":
+        auth_path = staging_home / ".codex" / "auth.json"
+        if not auth_path.is_file():
+            raise ValueError("codex login completed without auth.json")
+        auth_obj = json.loads(auth_path.read_text(encoding="utf-8"))
+        if not isinstance(auth_obj, dict) or not auth_obj:
+            raise ValueError("codex login wrote empty auth.json")
+        return {"auth_json": auth_obj}, {"auth_mode": auth_obj.get("auth_mode") or "chatgpt"}
+
+    if provider == "opencode":
+        auth_path = staging_home / ".local" / "share" / "opencode" / "auth.json"
+        if not auth_path.is_file():
+            raise ValueError("opencode login completed without auth.json")
+        auth_obj = json.loads(auth_path.read_text(encoding="utf-8"))
+        if not isinstance(auth_obj, dict) or not auth_obj:
+            raise ValueError("opencode login wrote empty auth.json")
+        cfg_path = staging_home / ".config" / "opencode" / "opencode.json"
+        cfg_obj = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None
+        return {"auth_json": auth_obj, "config_json": cfg_obj}, {"auth_mode": "oauth"}
+
+    if provider == "mcode":
+        auth_path = staging_home / ".minimax" / "auth.json"
+        cred_path = staging_home / ".minimax" / "credentials.json"
+        if not auth_path.is_file() and not cred_path.is_file():
+            raise ValueError("mcode login completed without auth.json or credentials.json")
+        auth_obj = json.loads(auth_path.read_text(encoding="utf-8")) if auth_path.is_file() else {}
+        cred_obj = json.loads(cred_path.read_text(encoding="utf-8")) if cred_path.is_file() else {}
+        if not auth_obj and not cred_obj:
+            raise ValueError("mcode login wrote empty credentials")
+        cfg_path = staging_home / ".minimax" / "config.yaml"
+        return {
+            "auth_json": auth_obj,
+            "credentials_json": cred_obj,
+            "config_yaml": cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else None,
         }, {"auth_mode": "oauth"}
+
+    if provider == "claudecode":
+        cred_path = staging_home / ".claude" / ".credentials.json"
+        if not cred_path.is_file():
+            raise ValueError("claudecode login completed without .credentials.json")
+        cred_obj = json.loads(cred_path.read_text(encoding="utf-8"))
+        if not isinstance(cred_obj, dict) or not cred_obj:
+            raise ValueError("claudecode login wrote empty .credentials.json")
+        cfg_path = staging_home / ".claude.json"
+        if not cfg_path.is_file():
+            cfg_path = staging_home / ".claude" / ".claude.json"
+        cfg_obj = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None
+        return {"credentials_json": cred_obj, "claude_json": cfg_obj}, {"auth_mode": "oauth"}
 
     raise ValueError(f"unsupported provider: {provider}")

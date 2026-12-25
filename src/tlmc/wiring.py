@@ -17,7 +17,7 @@ from tlmc.agents.mcode import MCodeRunner
 from tlmc.agents.opencode import OpenCodeRunner
 from tlmc.agents.zcode import ZCODE_LOG_DIR, ZCodeRunner
 from tlmc.checker import run_checks
-from tlmc.config import ProverCfg, ReviewerCfg, RoleAgentSpec, Settings, load_settings
+from tlmc.config import ProverCfg, ReviewerCfg, RoleAgentSpec, Settings, load_secrets, load_settings
 from tlmc.context import AppContext
 from tlmc.lean_template import ensure_template
 from tlmc.paths import accounts_dir, archive_dir, mirror_dir, reviews_dir, runs_dir, templates_dir
@@ -50,12 +50,27 @@ def single_account_quota_provider(cli: str) -> str:
 
 def build_keyring(ctx: AppContext) -> MasterKeyRing | None:
     env_key = os.environ.get("TLMC_ACCOUNT_MASTER_KEY", "").strip() or None
-    active = ctx.secrets.account_master_key.get_secret_value() if (ctx.secrets and ctx.secrets.account_master_key) else None
+    secrets = getattr(ctx, "secrets", None)
+    active = secrets.account_master_key.get_secret_value() if (secrets and secrets.account_master_key) else None
     extra = (
-        {k: v.get_secret_value() for k, v in ctx.secrets.account_master_keys.items()}
-        if (ctx.secrets and ctx.secrets.account_master_keys)
+        {k: v.get_secret_value() for k, v in secrets.account_master_keys.items()}
+        if (secrets and secrets.account_master_keys)
         else None
     )
+    if not env_key and not active and secrets is not None:
+        # Reload SK/sk.json if a master key was added after service startup.
+        try:
+            fresh = load_secrets(getattr(ctx, "secrets_path", None))
+        except Exception:  # noqa: BLE001
+            fresh = None
+        if fresh is not None and fresh.account_master_key:
+            ctx.secrets = fresh
+            active = fresh.account_master_key.get_secret_value()
+            extra = (
+                {k: v.get_secret_value() for k, v in fresh.account_master_keys.items()}
+                if fresh.account_master_keys
+                else None
+            )
     if not env_key and not active:
         return None
     try:
