@@ -1,11 +1,11 @@
 # Dashboard control plane and PR rework service — design
 
-Status: approved in discussion (2026-12-23); **revision 2**: the resolver exposes no HTTP server, the Dashboard talks to it over a Redis control channel (see §2 and §10). No code has been written.
+Status: approved in discussion (2026-12-23); **revision 2**: the solver exposes no HTTP server, the Dashboard talks to it over a Redis control channel (see §2 and §10). No code has been written.
 
 ## 1. Goals
 
-1. Let the Dashboard Server (Django) and Dashboard Frontend (React) observe and operate the AutoResolver:
-   edit resolver configuration, monitor task state, inspect each problem (status + triage), inspect each pull request.
+1. Let the Dashboard Server (Django) and Dashboard Frontend (React) observe and operate the AutoSolver:
+   edit solver configuration, monitor task state, inspect each problem (status + triage), inspect each pull request.
 2. Gate all frontend access behind a single access key, verified on first visit and remembered by the browser.
 3. Add a `pr-rework` service that tracks PRs, detects rejection, collects the reason, reworks the proof and
    resubmits, with a configurable per-problem submission limit.
@@ -18,17 +18,17 @@ Non-goals (v1): terminating running workers, forcing state transitions, multi-us
 Frontend (different origin) --CORS + Bearer--> Dashboard Server (Django)
                                                    | Redis Streams RPC (HMAC-signed, tlmc:ctl:*)
                                                    v
-                                       AutoResolver `tlmc run control` (no HTTP)
+                                       AutoSolver `tlmc run control` (no HTTP)
                                                    |
                       PostgreSQL (schema tlmc) / Redis / config.json / services
                       pr-tracker --> pr-rework (new supervisord process)
 ```
 
-- **Control channel** (§10): the resolver adds one new process, `tlmc run control`, a Redis Streams consumer with no
+- **Control channel** (§10): the solver adds one new process, `tlmc run control`, a Redis Streams consumer with no
   network listener. All reads and writes from the Dashboard are signed JSON messages; the process executes whitelisted
   *actions* (same semantics as the former REST routes) using existing code paths (pause, `problem reset`, submit
   approval, config store). The Dashboard never touches PostgreSQL or `config.json` and needs no `pg_url`.
-- **Pull requests are handled by the resolver only.** Polling, rejection detection, reason collection, rework and
+- **Pull requests are handled by the solver only.** Polling, rejection detection, reason collection, rework and
   resubmission all run inside `pr-tracker`/`pr-rework`; the Dashboard only displays PR data and issues the
   allow-listed actions (unlock, set limit, approve, config edits).
 - **Dashboard Server** becomes the auth, audit and Redis-RPC client layer. It keeps its own SQLite for sessions,
@@ -115,12 +115,12 @@ Each attempt counts as one submission.
 - `problems.rework_max_submissions int null`; `LocalStatus.resubmit_exhausted`.
 - `rejections(id, submission_id, problem_id, detected_at, kind, raw jsonb, category, summary, action_items jsonb, status)`.
 - `submissions.rework_of_submission_id` (nullable FK), `submissions.attempt_no`.
-- `config_revisions(id, ts, actor, diff jsonb)` (resolver side) and audit/session tables in the Dashboard's SQLite.
+- `config_revisions(id, ts, actor, diff jsonb)` (solver side) and audit/session tables in the Dashboard's SQLite.
 
 ## 7. Error handling and safety
 - GitHub/AI failures: bounded retries, then an event; reason collection is idempotent per PR event.
 - Every write operation is audited (session id, time, request, result).
-- No resolver HTTP port exists. Redis must not be reachable from untrusted networks; the Dashboard uses a dedicated Redis ACL user limited to `tlmc:ctl:*` commands needed for RPC.
+- No solver HTTP port exists. Redis must not be reachable from untrusted networks; the Dashboard uses a dedicated Redis ACL user limited to `tlmc:ctl:*` commands needed for RPC.
 - Safe defaults preserved: `dry_run: true`, `submit.mode: "manual"`, `rework.mode: "manual"`.
 
 ## 8. Testing
@@ -130,9 +130,9 @@ Each attempt counts as one submission.
 - Existing `pytest` suites must stay green.
 
 ## 9. Implementation phases (each = its own plan)
-1. Resolver: Alembic migration + `rework` settings + config store with revisions.
-2. Resolver: Redis control channel (`tlmc run control`: protocol, read actions, then write actions).
-3. Resolver: `pr-rework` service (detect → reason → rework task → resubmit) and supervisord entry.
+1. Solver: Alembic migration + `rework` settings + config store with revisions.
+2. Solver: Redis control channel (`tlmc run control`: protocol, read actions, then write actions).
+3. Solver: `pr-rework` service (detect → reason → rework task → resubmit) and supervisord entry.
 4. Dashboard Server: auth/session/rate-limit/audit + Redis RPC client exposed as `/api/v1/*` to the frontend.
 5. Frontend: login gate, monitoring pages, config and rework settings pages.
 6. Docs: update `docs/operations.md`, `docs/threat-model.md`, deployment examples.

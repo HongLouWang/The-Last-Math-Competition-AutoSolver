@@ -7,7 +7,7 @@ from tlmc.config import repo_root
 
 def test_supervisord_conf_has_no_hardcoded_personal_paths():
     conf = (repo_root() / "docker" / "supervisord.conf").read_text(encoding="utf-8")
-    assert "/The-Last-Math-Competition-AutoResolver" not in conf
+    assert "/The-Last-Math-Competition-AutoSolver" not in conf
     assert "/root" not in conf
     assert "%(ENV_TLMC_ROOT)s" in conf
     assert "%(ENV_TLMC_VAR_DIR)s" in conf
@@ -33,7 +33,7 @@ def test_dockerignore_excludes_local_secrets_and_runtime_state():
         ".git/",
         ".env",
         "!.env.example",
-        "The-Last-Math-Competition-AutoResolver-Terminal/",
+        "The-Last-Math-Competition-AutoSolver-Terminal/",
     ):
         assert required in lines, f"{required} missing from .dockerignore"
 

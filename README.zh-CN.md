@@ -1,4 +1,4 @@
-# TLMC AutoResolver (`tlmc`)
+# TLMC AutoSolver (`tlmc`)
 
 [English](./README.md)
 

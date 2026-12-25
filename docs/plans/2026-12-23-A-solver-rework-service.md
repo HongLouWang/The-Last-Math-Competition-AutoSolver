@@ -1,4 +1,4 @@
-# Plan A — Resolver: schema, config and `pr-rework` service
+# Plan A — Solver: schema, config and `pr-rework` service
 
 > **For agentic workers:** use subagent-driven-development (recommended) or executing-plans. Steps use `- [ ]` checkboxes.
 

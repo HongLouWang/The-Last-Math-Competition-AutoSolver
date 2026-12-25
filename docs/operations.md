@@ -261,11 +261,11 @@ review), and spawns a new rework task through the standard prover → checks →
 
 ### 4.2 Redis Control Channel (`tlmc run control`)
 
-AutoResolver exposes **no HTTP server**. The Dashboard Server communicates with AutoResolver over signed Redis Streams
+AutoSolver exposes **no HTTP server**. The Dashboard Server communicates with AutoSolver over signed Redis Streams
 RPC (`tlmc:ctl:*`):
 
 1. Generate a shared 64-hex HMAC key and place the identical value in `SK/sk.json` (`control_hmac_key`) or env
-   `TLMC_CONTROL_HMAC_KEY` on both AutoResolver and the Dashboard Server:
+   `TLMC_CONTROL_HMAC_KEY` on both AutoSolver and the Dashboard Server:
    ```bash
    python3 -c "import secrets; print(secrets.token_hex(32))"
    ```

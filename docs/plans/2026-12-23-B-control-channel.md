@@ -1,17 +1,17 @@
-# Plan B — Resolver: config store and Redis control channel (`tlmc run control`)
+# Plan B — Solver: config store and Redis control channel (`tlmc run control`)
 
-> **Revision 2** — replaces the HTTP/FastAPI Control API. The resolver opens **no network listener**; the Dashboard talks to it over signed Redis Streams RPC. Spec: `docs/design/2026-12-23-dashboard-control-and-pr-rework-design.md` (§2, §3, §10).
+> **Revision 2** — replaces the HTTP/FastAPI Control API. The solver opens **no network listener**; the Dashboard talks to it over signed Redis Streams RPC. Spec: `docs/design/2026-12-23-dashboard-control-and-pr-rework-design.md` (§2, §3, §10).
 >
 > **For agentic workers:** use subagent-driven-development (recommended) or executing-plans. Steps use `- [ ]` checkboxes. Requires Plan A tasks A1–A2 (schema + `ReworkCfg`); B5 also needs A3 (`rework.repo.unlock`).
 
-**Goal:** let the Dashboard read resolver state and perform a limited set of audited writes (including whitelisted, versioned config edits) through Redis only.
+**Goal:** let the Dashboard read solver state and perform a limited set of audited writes (including whitelisted, versioned config edits) through Redis only.
 
 **Architecture:** package `src/tlmc/control/`: `protocol.py` (signing/verification, pure), `registry.py` (action table: name → kind, pydantic body model, handler), `queries.py`/`actions.py` (handlers), `server.py` (Redis Streams consumer), `client.py` (RPC client used by tests and CLI `tlmc control call`). `tlmc run control` runs under supervisord with a Redis lock. The Dashboard re-implements only the ~60-line client side of `protocol.py`; a shared JSON test vector file keeps both sides identical.
 
 **Tech Stack:** redis-py (already a dependency), pydantic, SQLAlchemy sessions from `AppContext`, `concurrent.futures.ThreadPoolExecutor`, pytest. **No new dependencies** (no FastAPI/uvicorn/httpx).
 
 ## Global Constraints
-- No HTTP server, no listening port in the resolver.
+- No HTTP server, no listening port in the solver.
 - Messages follow design §10 exactly: keys `tlmc:ctl:req` (stream, group `control`, `MAXLEN ~ 10000`), `tlmc:ctl:rep:<id>` (list, TTL 60 s), `tlmc:ctl:nonce:<nonce>` (`SET NX EX 120`), `tlmc:ctl:lock`.
 - Request signature: hex HMAC-SHA256 over `"\n".join([v, id, action, ts, nonce, actor, body])`; reply signature over `"\n".join([id, str(status), ts, canonical_json(payload)])`; `canonical_json = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
 - Accept only `|now − ts| ≤ 60 s`, unseen nonce, known action, valid body schema. Compare signatures with `hmac.compare_digest`.
@@ -315,8 +315,8 @@ Implement every **read** action in the Action table with plain SQLAlchemy `selec
 
 **Files:** Modify `docker/supervisord.conf`, `docs/operations.md`, `docs/threat-model.md`, `tests/test_docker_configs.py`, `tests/test_cli_services.py`
 
-- [ ] **Step 1: failing tests:** `[group:tlmc]` contains `control` and `[program:control]` runs `tlmc run control`; no compose file or supervisor entry maps a resolver HTTP port (`grep -E "8021"` finds nothing); `tests/test_cli_services.py` includes `control` in the service names.
-- [ ] **Step 2–4:** add `[program:control]` (copy the `pr-tracker` section, log `control.log`) and to the group; document: generating the key (`python3 -c "import secrets; print(secrets.token_hex(32))"`), identical `control_hmac_key` on both hosts, the Redis ACL line for the Dashboard user (`user tlmc_dashboard on >PASSWORD ~tlmc:ctl:* -@all +xadd +blpop +ping`, plus `+eval` is **not** needed), the Redis network-isolation requirement, the action table and protected config keys, and that PR tracking/rework stay entirely inside the resolver.
+- [ ] **Step 1: failing tests:** `[group:tlmc]` contains `control` and `[program:control]` runs `tlmc run control`; no compose file or supervisor entry maps a solver HTTP port (`grep -E "8021"` finds nothing); `tests/test_cli_services.py` includes `control` in the service names.
+- [ ] **Step 2–4:** add `[program:control]` (copy the `pr-tracker` section, log `control.log`) and to the group; document: generating the key (`python3 -c "import secrets; print(secrets.token_hex(32))"`), identical `control_hmac_key` on both hosts, the Redis ACL line for the Dashboard user (`user tlmc_dashboard on >PASSWORD ~tlmc:ctl:* -@all +xadd +blpop +ping`, plus `+eval` is **not** needed), the Redis network-isolation requirement, the action table and protected config keys, and that PR tracking/rework stay entirely inside the solver.
 - [ ] **Step 5:** commit `chore(control): supervisord entry and docs`.
 
 ## Self-review against spec

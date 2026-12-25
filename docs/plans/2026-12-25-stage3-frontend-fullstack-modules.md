@@ -4,7 +4,7 @@
 
 **Goal:** Build the Stage 3 frontend workspaces consuming the Stage 2 control channel & Dashboard-Server APIs: `AccountsPage` (`#/accounts` + `QuotaSnapshotsChart` + `AccountDetailSheet`), `TaskDetailPage` 4-tab workspace (`Pipeline & Review`, `Proof Artifacts` with syntax-highlighted Lean/LaTeX & authenticated Blob `PdfBlobViewer`, `Agent Trace`, `Events`) + `Resume` / `Rebind`, `ProblemDetailPage` `UNPROVABLE.md` & triage trace sheet, `ContextPage` (`#/context` GIN search), `SystemPage` (`#/system` 7-daemon heartbeats, Redis watermarks, `sync_runs`, Browser Sessions governance), `ActivityPage` `HTTP Audit Log` tab, and `ReworkPage` server-side `has_rejection=true` pagination.
 
-**Architecture:** Extends the Stage 1 React 19 + TypeScript + Tailwind v4 + Radix UI SPA inside `The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend`. Adds `DELETE` method support and `apiFetchBlob()` to `src/api/client.ts` (avoiding token-in-URL leakage for PDFs), preserves zero-CDN asset constraints with lightweight inline syntax highlighting and SVG charts, and upgrades the sidebar to the final 10-view Monitor (6) + Control (4) layout.
+**Architecture:** Extends the Stage 1 React 19 + TypeScript + Tailwind v4 + Radix UI SPA inside `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend`. Adds `DELETE` method support and `apiFetchBlob()` to `src/api/client.ts` (avoiding token-in-URL leakage for PDFs), preserves zero-CDN asset constraints with lightweight inline syntax highlighting and SVG charts, and upgrades the sidebar to the final 10-view Monitor (6) + Control (4) layout.
 
 **Tech Stack:** React 19, TypeScript ~5.7, Vite 6.2, Tailwind CSS v4, Radix UI, Lucide React, KaTeX, Vitest 3 + Testing Library.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Prerequisites**: Stage 1 (frontend) and Stage 2 (`AutoResolver` + `Dashboard-Server`) must be complete.
+- **Prerequisites**: Stage 1 (frontend) and Stage 2 (`AutoSolver` + `Dashboard-Server`) must be complete.
 - **Zero CDN & Zero Secret Exposure**: All syntax highlighting and time-series charts use lightweight React/SVG code with zero CDN calls; never embed access tokens in `<iframe src>` or download URLs (`apiFetchBlob` uses `Authorization: Bearer` -> `URL.createObjectURL`).
 - **XSS-Safe Highlighting**: `ts_headline` `<<...>>` snippets in `ContextPage` and Lean/LaTeX tokens in `CodeViewer` must render via React JSX elements — never `dangerouslySetInnerHTML`.
 - **Fallback Resilience**: `AccountsPage` handles `mode === "single_account"` gracefully; `AgentTracePane` handles `archived === false` runs without crashing; `SystemPage` handles `supervisor_available: false` cleanly.
@@ -20,7 +20,7 @@
 ## File Structure
 
 ```text
-The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend/
+The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/
   src/
     types.ts                                  # Modify: Stage 3 interfaces (AccountSummary/Detail, ArtifactEntry, AgentRun/Step, CtxSearchHit, SystemHealth, SyncRun, AuthSessionItem, AuditLogItem)
     api/
@@ -516,7 +516,7 @@ git commit -m "feat(stage3): add TaskDetail 4-tab artifacts/PDF/trace workspace,
 **Files:**
 - Create: `src/features/context/ContextPage.tsx`
 - Create: `src/features/system/SystemPage.tsx`
-- Modify: `src/features/activity/ActivityPage.tsx` (add dual tabs: `Resolver Events` | `HTTP Audit Log`)
+- Modify: `src/features/activity/ActivityPage.tsx` (add dual tabs: `Solver Events` | `HTTP Audit Log`)
 - Modify: `src/features/rework/ReworkPage.tsx` (switch to `prs?has_rejection=true&limit=50&offset=...` with `<Pager>`)
 - Modify: `src/app/AppShell.tsx`
 - Modify: `src/App.tsx`
@@ -652,7 +652,7 @@ Expected: FAIL (`Cannot find module '../context/ContextPage'`).
   - Redis watermarks card (`lake_slots_used / lake_slots_total`, `archive_queue_len`, `pr_rate_last_hour / pr_rate_limit`, `effective_concurrency / max_parallel`).
   - Paginated `sync_runs` table (`started_at`, `upstream_sha`, `new_problems`, `newly_solved`, `statement_changed`, `foreign_pr_problems`, `error`).
   - Browser Sessions table (`GET /api/auth/sessions`) with `Current` badge, IP, `last_seen_at`, `expires_at`, `Revoke` per non-current active session, and guarded `Revoke All Others` button (`POST /api/auth/sessions/revoke-others`).
-- `ActivityPage.tsx`: Adds Radix `<Tabs>` switching between `Resolver Events` (`events.list`) and `HTTP Audit Log` (`GET /api/v1/audit-logs?limit=50&offset=...&method=...&status=...`).
+- `ActivityPage.tsx`: Adds Radix `<Tabs>` switching between `Solver Events` (`events.list`) and `HTTP Audit Log` (`GET /api/v1/audit-logs?limit=50&offset=...&method=...&status=...`).
 - `ReworkPage.tsx`: Switches PR rejection fetch to `prs?has_rejection=true&limit=50&offset=${offset}` with `<Pager>` component.
 - `AppShell.tsx` & `App.tsx`: Completes all 10 nav routes (`#/`, `#/problems`, `#/tasks`, `#/prs`, `#/context`, `#/activity`, `#/accounts`, `#/rework`, `#/system`, `#/config`).
 
@@ -660,7 +660,7 @@ Expected: FAIL (`Cannot find module '../context/ContextPage'`).
 
 Run:
 ```bash
-cd The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend
+cd The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend
 npm test && npm run build && gitleaks detect --config .gitleaks.toml --no-banner
 ```
 Expected: All tests PASS, production build succeeds, `gitleaks` reports no leaks.
@@ -668,11 +668,11 @@ Expected: All tests PASS, production build succeeds, `gitleaks` reports no leaks
 - [ ] **Step 5: Commit in `Dashboard-Server-Frontend` and update root submodule pointers**
 
 ```bash
-cd The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend
+cd The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend
 git add src/
 git commit -m "feat(stage3): add Context search, System health & sessions, AuditLog tab, and server-paged Rework"
 
 cd ..
-git add The-Last-Math-Competition-AutoResolver-Dashboard-Server The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend
+git add The-Last-Math-Competition-AutoSolver-Dashboard-Server The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend
 git commit -m "chore: update dashboard server and frontend submodule revisions for v2 completion"
 ```

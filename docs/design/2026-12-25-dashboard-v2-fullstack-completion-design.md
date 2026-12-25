@@ -1,12 +1,12 @@
-# TLMC AutoResolver Dashboard v2 — Full-Stack Gap Completion & Control Plane Design
+# TLMC AutoSolver Dashboard v2 — Full-Stack Gap Completion & Control Plane Design
 
 - **Date**: 2026-12-25
 - **Status**: Approved design specification (ready for staged implementation)
-- **Scope**: Cross-repository completion across `The-Last-Math-Competition-AutoResolver` (`tlmc` control channel & services), `The-Last-Math-Competition-AutoResolver-Dashboard-Server` (Django auth/session/audit & Redis RPC facade), and `The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend` (React SPA)
+- **Scope**: Cross-repository completion across `The-Last-Math-Competition-AutoSolver` (`tlmc` control channel & services), `The-Last-Math-Competition-AutoSolver-Dashboard-Server` (Django auth/session/audit & Redis RPC facade), and `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend` (React SPA)
 - **Builds On**:
   - `docs/design/2026-12-23-dashboard-control-and-pr-rework-design.md`
   - `docs/design/2026-12-23-account-manager-design.md`
-  - `The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend/docs/design/2026-12-25-frontend-redesign-design.md`
+  - `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/docs/design/2026-12-25-frontend-redesign-design.md`
 
 ---
 
@@ -33,7 +33,7 @@ Auditing the implemented code against the `2026-12-23` control-plane spec, `2026
 
 #### Goals
 1. **Zero-gap fulfillment** of Tiers A, B, and C cleanly across a 3-stage delivery sequence (`Stage 1` pure-frontend -> `Stage 2` control channel & Dashboard-Server -> `Stage 3` full-stack frontend modules).
-2. **Preserve the zero-HTTP-listener resolver security model**: All resolver data and actions continue to flow solely over HMAC-SHA256 signed Redis Streams (`tlmc:ctl:*`).
+2. **Preserve the zero-HTTP-listener solver security model**: All solver data and actions continue to flow solely over HMAC-SHA256 signed Redis Streams (`tlmc:ctl:*`).
 3. **Never expose secrets or credentials**: `Account.encrypted_credentials`, `credentials_sha256`, `SK/sk.json`, OAuth tokens, and GitHub PATs remain strictly inside PostgreSQL/AES-256-GCM and `0700` sandboxes. First-time OAuth/PAT login (`tlmc account login`) and encrypted bundle import/export remain CLI-only.
 4. **Prevent arbitrary filesystem access or URL token leakage**: Artifact reading uses strict relative allowlists, symlink rejection, `.tar.zst` arcname stripping, and authenticated `fetch()` -> `Blob` URLs for PDF viewing.
 
@@ -54,7 +54,7 @@ flowchart LR
   Browser["React SPA (Browser)\nBearer token in Authorization header\nBlob URL for PDF preview"]
   Server["Dashboard Server (Django ASGI)\nLocal SQLite: Session, LoginAttempt, AuditLog\n/api/auth/* + /api/v1/* facade"]
   Redis["Redis (tlmc:ctl:* ACL)\nHMAC-SHA256 Streams RPC\n<= 1 MiB per reply"]
-  Control["AutoResolver: tlmc run control\nRead pool + Serialized writes\nAllow-listed var/runs & var/archive"]
+  Control["AutoSolver: tlmc run control\nRead pool + Serialized writes\nAllow-listed var/runs & var/archive"]
   PG[("PostgreSQL (tlmc schema)\nproblems, tasks, rounds, accounts,\nagent_runs, agent_steps, sync_runs, ...")]
 
   Browser -- "HTTPS/HTTP + Bearer" --> Server
@@ -122,7 +122,7 @@ Browser `<iframe>` / `<a>` tags cannot attach `Authorization: Bearer <token>` he
 | **Monitor** | `#/tasks` | `Tasks` / `任务与轮次` | Task list (`state`, `problem_id`) + `TaskDetail` (4-tab workspace + `Resume` / `Rebind`) |
 | **Monitor** | `#/prs` | `Pull Requests` / `拉取请求` | PR list (`state`, `problem_id`) + cross-page `PrDetailSheet` (with GitHub proof links & custom unlock limit) |
 | **Monitor** | `#/context` | `Context` / `推理检索` | Full-text search (`tlmc ctx search`) across `AgentStep` (`thinking`, `text`, `tool_call`, `tool_result`) |
-| **Monitor** | `#/activity` | `Activity` / `事件与审计` | Dual-tab stream: `Resolver Events` (cursor live tail) + `HTTP Audit Log` (`Dashboard-Server`) |
+| **Monitor** | `#/activity` | `Activity` / `事件与审计` | Dual-tab stream: `Solver Events` (cursor live tail) + `HTTP Audit Log` (`Dashboard-Server`) |
 | **Control** | `#/accounts` | `Accounts` / `账号池管理` | Multi-account pool table + `AccountDetailSheet` (`quota_snapshots` chart, limits, enable/disable/refresh/remove) |
 | **Control** | `#/rework` | `Rework` / `重做与驳回` | Policy form with dirty-bar parity, server-paginated rejected PRs (`has_rejection=true`), inline limit edit |
 | **Control** | `#/system` | `System` / `系统健康` | 7-daemon heartbeat matrix, Redis watermarks, `sync_runs` history, Browser Session governance |
@@ -172,11 +172,11 @@ Browser `<iframe>` / `<a>` tags cannot attach `Authorization: Bearer <token>` he
 | `ConfigPage` full coverage | `GET /api/v1/config`, `PUT /api/v1/config` | All `EDITABLE` and `PROTECTED` dotted paths defined in `tlmc/config_store.py` |
 | `PrDetailSheet` & `TaskDetail` GitHub links | Derived client-side | `config.fork_repo`, `config.upstream_repo`, `submission.branch`, `submission.commit_sha`, `submission.submission_dir` |
 
-### 4.2 Stage 2 — New AutoResolver Control Actions (`src/tlmc/control/`) & Dashboard-Server Routes
+### 4.2 Stage 2 — New AutoSolver Control Actions (`src/tlmc/control/`) & Dashboard-Server Routes
 
-All control actions use `ControlClient` HMAC-SHA256 Redis Streams RPC (`read` timeout `10s`, `write` timeout `30s`). Every `write` action logs an `events` row (`ctl_<action_underscored>`) inside AutoResolver PostgreSQL AND an `AuditLog` row inside Dashboard-Server SQLite.
+All control actions use `ControlClient` HMAC-SHA256 Redis Streams RPC (`read` timeout `10s`, `write` timeout `30s`). Every `write` action logs an `events` row (`ctl_<action_underscored>`) inside AutoSolver PostgreSQL AND an `AuditLog` row inside Dashboard-Server SQLite.
 
-#### A. New AutoResolver Control Actions & `facade.py` Routes
+#### A. New AutoSolver Control Actions & `facade.py` Routes
 
 | HTTP Route (`Dashboard-Server`) | Control Action | Kind | Request Body / Query Params | Response `data` Shape & Error Codes |
 |---|---|---|---|---|
@@ -229,6 +229,6 @@ Handled directly inside `Dashboard-Server` (protected by `TokenAuthMiddleware` B
 
 | Repository | Automated Checks | Scope |
 |---|---|---|
-| `The-Last-Math-Competition-AutoResolver` | `ruff check src tests`, `pytest`, `TLMC_TEST_PG_URL=... pytest -m integration`, `gitleaks detect --config .gitleaks.toml` | `system_ops`, `accounts_ops`, `task_ops`, `artifacts_ops` (traversal, symlinks, `.tar.zst`, chunked PDF), `ctx_ops`, `prs.list(has_rejection)` |
-| `The-Last-Math-Competition-AutoResolver-Dashboard-Server` | `ruff check .`, `.venv/bin/python manage.py check`, `makemigrations --check --dry-run`, `manage.py test`, `gitleaks detect --config .gitleaks.toml` | `sessions` governance, `audit-logs` querying, expanded `facade.py` allowlist, PDF chunk assembly, signature verification |
-| `The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend` | `npm test` (Vitest + Testing Library), `npm run build` (`tsc -b && vite build`), `gitleaks detect --config .gitleaks.toml` | Stage 1 (`Activity`, full `Config`, filters, `Rework` pagination/dirty-bar, GitHub links, `en`/`zh` parity) and Stage 3 (`Accounts`, `Artifacts` + `PdfBlobViewer`, `AgentTrace`, `Context`, `System`, `AuditLog`) |
+| `The-Last-Math-Competition-AutoSolver` | `ruff check src tests`, `pytest`, `TLMC_TEST_PG_URL=... pytest -m integration`, `gitleaks detect --config .gitleaks.toml` | `system_ops`, `accounts_ops`, `task_ops`, `artifacts_ops` (traversal, symlinks, `.tar.zst`, chunked PDF), `ctx_ops`, `prs.list(has_rejection)` |
+| `The-Last-Math-Competition-AutoSolver-Dashboard-Server` | `ruff check .`, `.venv/bin/python manage.py check`, `makemigrations --check --dry-run`, `manage.py test`, `gitleaks detect --config .gitleaks.toml` | `sessions` governance, `audit-logs` querying, expanded `facade.py` allowlist, PDF chunk assembly, signature verification |
+| `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend` | `npm test` (Vitest + Testing Library), `npm run build` (`tsc -b && vite build`), `gitleaks detect --config .gitleaks.toml` | Stage 1 (`Activity`, full `Config`, filters, `Rework` pagination/dirty-bar, GitHub links, `en`/`zh` parity) and Stage 3 (`Accounts`, `Artifacts` + `PdfBlobViewer`, `AgentTrace`, `Context`, `System`, `AuditLog`) |

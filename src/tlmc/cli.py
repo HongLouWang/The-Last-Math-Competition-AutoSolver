@@ -15,7 +15,7 @@ from tlmc.db.session import session_scope
 from tlmc.pause import effective_pause
 from tlmc.states import Pause
 
-app = typer.Typer(no_args_is_help=True, help="TLMC AutoResolver")
+app = typer.Typer(no_args_is_help=True, help="TLMC AutoSolver")
 db_app = typer.Typer(help="Database commands")
 problem_app = typer.Typer(help="Problem commands")
 task_app = typer.Typer(help="Task commands")

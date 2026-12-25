@@ -4,7 +4,7 @@
 
 **Goal:** Deliver every frontend capability already backed by the existing 19 `/api/v1/*` routes in `Dashboard-Server` without touching any Python code: global `Activity` event/audit stream (`GET /api/v1/events`), full `ConfigPage` schema & array coverage (`fallbacks`, `blocked_urls`, `extra_blocked_paths`), missing list filters (`max_triage`, `problem_id`), `ReworkPage` multi-page rejection aggregation + dirty-bar parity + per-problem limit editing, GitHub proof artifact deep-links, and 100% EN/ZH localization parity.
 
-**Architecture:** Extends the modular React 19 + TypeScript + Tailwind v4 + Radix UI SPA inside `The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend` using the existing `useResource` hook, `I18nProvider`, `ToastProvider`, and hash query router (`src/app/router.ts`).
+**Architecture:** Extends the modular React 19 + TypeScript + Tailwind v4 + Radix UI SPA inside `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend` using the existing `useResource` hook, `I18nProvider`, `ToastProvider`, and hash query router (`src/app/router.ts`).
 
 **Tech Stack:** React 19, TypeScript ~5.7, Vite 6.2, Tailwind CSS v4, Radix UI, Lucide React, Vitest 3 + Testing Library.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Zero backend modifications**: Work strictly inside `The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend`.
+- **Zero backend modifications**: Work strictly inside `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend`.
 - **Zero CDN dependencies**: Do not add external scripts, fonts, or stylesheets.
 - **Backward test compatibility**: Keep all existing Vitest tests (`src/pages/Pages.test.tsx`, `src/features/config/ConfigAndRework.test.tsx`, `src/App.test.tsx`, `src/features/*`) passing without relaxing assertions. In particular:
   - Preserve the 5 editable domain group titles (`Concurrency & Pause`, `Triage`, `Models & Review Policy`, `Quota Thresholds`, `Submission & Polling`) and exact `aria-label`s.
@@ -24,7 +24,7 @@
 ## File Structure
 
 ```text
-The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend/
+The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/
   src/
     types.ts                                  # Modify: EventItem, EventsListPayload, RoleFallbackSpec, ConfigData types
     utils/

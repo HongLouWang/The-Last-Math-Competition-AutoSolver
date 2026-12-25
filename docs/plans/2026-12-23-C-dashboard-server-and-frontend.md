@@ -1,8 +1,8 @@
 # Plan C — Dashboard Server (Django) and Frontend (React)
 
-> **For agentic workers:** use subagent-driven-development (recommended) or executing-plans. Steps use `- [ ]` checkboxes. These tasks live in two **separate git repositories** (nested in the AutoResolver checkout): `The-Last-Math-Competition-AutoResolver-Dashboard-Server` (C1–C4) and `…-Dashboard-Server-Frontend` (C5–C8). Commit in the repository you changed. Requires Plan B (Redis control channel) for end-to-end use; C1–C4 are testable with `fakeredis` and a fake control server.
+> **For agentic workers:** use subagent-driven-development (recommended) or executing-plans. Steps use `- [ ]` checkboxes. These tasks live in two **separate git repositories** (nested in the AutoSolver checkout): `The-Last-Math-Competition-AutoSolver-Dashboard-Server` (C1–C4) and `…-Dashboard-Server-Frontend` (C5–C8). Commit in the repository you changed. Requires Plan B (Redis control channel) for end-to-end use; C1–C4 are testable with `fakeredis` and a fake control server.
 
-**Goal:** authenticated browser access (single access key → session token) to monitor and operate the resolver through the resolver's Redis control channel (no resolver HTTP server).
+**Goal:** authenticated browser access (single access key → session token) to monitor and operate the solver through the solver's Redis control channel (no solver HTTP server).
 
 **Architecture:** Django adds (1) key-based login that issues opaque session tokens (only SHA-256 hashes stored in SQLite), rate limiting and an audit log, (2) a whitelisted `/api/v1/*` facade that turns each browser request into a signed Redis Streams RPC (`ControlClient`, design §10) and verifies the signed reply, and (3) CORS for the configured frontend origins. The React app stores the session token in `localStorage`, shows a key prompt when there is no valid token, and renders monitoring/config/rework pages.
 
@@ -17,7 +17,7 @@
 - Every endpoint except `/healthz` and `POST /api/auth/login` requires `Authorization: Bearer <session token>`.
 - CORS allows only `cors_allowed_origins` from `SK/sk.json` / env `DJANGO_CORS_ALLOWED_ORIGINS`; never `*`.
 - The facade accepts only allow-listed method+path routes mapped to a fixed action name; the browser's `Authorization` header is never sent to Redis; the signed `actor` is `session-<id>`; responses never contain tracebacks.
-- Control channel: `SK/sk.json` keys `redis_url` (existing; recommended a dedicated ACL user limited to `tlmc:ctl:*`) and `control_hmac_key` (64 hex chars, same value as the resolver; env `TLMC_CONTROL_HMAC_KEY`). The Dashboard needs no `pg_url` and no access to `config.json`.
+- Control channel: `SK/sk.json` keys `redis_url` (existing; recommended a dedicated ACL user limited to `tlmc:ctl:*`) and `control_hmac_key` (64 hex chars, same value as the solver; env `TLMC_CONTROL_HMAC_KEY`). The Dashboard needs no `pg_url` and no access to `config.json`.
 - Admin endpoint stays disabled (existing commit "disable dashboard admin endpoint").
 - Existing commands: backend tests `.venv/bin/python manage.py test`; frontend `npm test`, `npm run build`.
 
@@ -155,7 +155,7 @@ class TokenAuthMiddleware:
 
 ### Task C4: Redis RPC client and `/api/v1` facade
 
-**Files:** Create `dashboard/control_client.py`, `dashboard/facade.py`, `dashboard/tests/fixtures/control_vectors.json` (copy of the resolver's `tests/fixtures/control_vectors.json`); Modify `dashboard/urls.py`; Test `dashboard/tests/test_control_client.py`, `dashboard/tests/test_facade.py`
+**Files:** Create `dashboard/control_client.py`, `dashboard/facade.py`, `dashboard/tests/fixtures/control_vectors.json` (copy of the solver's `tests/fixtures/control_vectors.json`); Modify `dashboard/urls.py`; Test `dashboard/tests/test_control_client.py`, `dashboard/tests/test_facade.py`
 
 **Produces (`control_client.py`, ~80 lines, no dependency on the `tlmc` package):** `canonical_json`, `sign_request`, `verify_reply` exactly as in design §10 / Plan B2, and
 ```python

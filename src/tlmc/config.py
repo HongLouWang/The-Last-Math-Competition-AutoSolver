@@ -27,7 +27,7 @@ IsolationRole = Literal["triage", "prover", "reviewer"]
 
 DEFAULT_BLOCKED_URLS: tuple[str, ...] = (
     "github.com/RSI-Labs/The-Last-Math-Competition",
-    "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver",
+    "github.com/HongLouWang/The-Last-Math-Competition-AutoSolver",
 )
 
 

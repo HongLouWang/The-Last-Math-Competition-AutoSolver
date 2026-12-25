@@ -16,7 +16,7 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/deploy.sh [OPTIONS]
 
-One-click deployment helper for TLMC AutoResolver.
+One-click deployment helper for TLMC AutoSolver.
 
 Modes:
   --mode <all-in-one|infra-only|external-db>
@@ -100,8 +100,8 @@ case "$MODE" in
     ;;
 esac
 
-DASH_BACKEND_DOCKERFILE="$ROOT_DIR/The-Last-Math-Competition-AutoResolver-Dashboard-Server/Dockerfile"
-DASH_FRONTEND_DOCKERFILE="$ROOT_DIR/The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend/Dockerfile"
+DASH_BACKEND_DOCKERFILE="$ROOT_DIR/The-Last-Math-Competition-AutoSolver-Dashboard-Server/Dockerfile"
+DASH_FRONTEND_DOCKERFILE="$ROOT_DIR/The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/Dockerfile"
 SUBMODULES_PRESENT=0
 if [ -f "$DASH_BACKEND_DOCKERFILE" ] && [ -f "$DASH_FRONTEND_DOCKERFILE" ]; then
   SUBMODULES_PRESENT=1
@@ -352,5 +352,5 @@ fi
 
 compose_cmd up -d
 
-echo "[deploy] TLMC AutoResolver stack is up (mode=$MODE, dashboard=$DASHBOARD)."
+echo "[deploy] TLMC AutoSolver stack is up (mode=$MODE, dashboard=$DASHBOARD)."
 echo "[deploy] Check status: ./scripts/deploy.sh --help or docker compose ps"

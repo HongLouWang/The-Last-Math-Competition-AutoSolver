@@ -1,4 +1,4 @@
-# Python dependencies of TLMC AutoResolver (the `tlmc` package).
+# Python dependencies of TLMC AutoSolver (the `tlmc` package).
 #
 # pyproject.toml holds the abstract requirements; this file pins the complete
 # dependency closure of `tlmc[dev]` (runtime + test tools + everything they pull

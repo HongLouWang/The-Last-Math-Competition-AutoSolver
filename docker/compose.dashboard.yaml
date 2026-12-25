@@ -1,7 +1,7 @@
 services:
   dashboard:
     build:
-      context: ../The-Last-Math-Competition-AutoResolver-Dashboard-Server
+      context: ../The-Last-Math-Competition-AutoSolver-Dashboard-Server
       dockerfile: Dockerfile
     image: ${DASHBOARD_IMAGE:-tlmc-dashboard-server:local}
     restart: unless-stopped
@@ -24,7 +24,7 @@ services:
       TLMC_PG_URL: ${TLMC_PG_URL:-}
       TLMC_REDIS_URL: ${TLMC_REDIS_URL:-}
     volumes:
-      - ../The-Last-Math-Competition-AutoResolver-Dashboard-Server/SK:/run/secrets:ro
+      - ../The-Last-Math-Competition-AutoSolver-Dashboard-Server/SK:/run/secrets:ro
       - dashboard_var:/app/var
       - dashboard_static:/var/www/tlmc-dashboard-static
     stop_grace_period: 15s
@@ -36,7 +36,7 @@ services:
 
   frontend:
     build:
-      context: ../The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend
+      context: ../The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend
       dockerfile: Dockerfile
     image: ${FRONTEND_IMAGE:-tlmc-dashboard-frontend:local}
     restart: unless-stopped

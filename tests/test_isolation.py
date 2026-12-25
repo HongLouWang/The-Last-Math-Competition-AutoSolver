@@ -81,7 +81,7 @@ def test_network_blocklist_matching_and_evasion_resistance():
     bl = NetworkBlocklist(
         [
             "github.com/RSI-Labs/The-Last-Math-Competition",
-            "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver",
+            "github.com/HongLouWang/The-Last-Math-Competition-AutoSolver",
             "secret-mirror.example.org",
         ]
     )
@@ -92,7 +92,7 @@ def test_network_blocklist_matching_and_evasion_resistance():
     assert bl.is_url_blocked("github.com", "/RSI-Labs/foo/../The-Last-Math-Competition/tree/main")
     assert bl.is_url_blocked("github.com", "/RSI-Labs/%54he-Last-Math-Competition/pulls")
     assert bl.is_url_blocked("raw.githubusercontent.com", "/RSI-Labs/The-Last-Math-Competition/main/README.md")
-    assert bl.is_url_blocked("codeload.github.com", "/HongLouWang/The-Last-Math-Competition-AutoResolver/zip/main")
+    assert bl.is_url_blocked("codeload.github.com", "/HongLouWang/The-Last-Math-Competition-AutoSolver/zip/main")
     assert bl.is_url_blocked("api.github.com", "/repos/RSI-Labs/The-Last-Math-Competition/pulls")
     assert bl.is_url_blocked("github.com", "/search?q=RSI-Labs%2FThe-Last-Math-Competition&type=repositories")
     assert bl.is_host_blocked("sub.secret-mirror.example.org")
@@ -106,7 +106,7 @@ def test_network_blocklist_matching_and_evasion_resistance():
 
     # CLI argument checks (e.g. gh -R, git clone, curl --url=...)
     assert bl.is_cli_arg_blocked("RSI-Labs/The-Last-Math-Competition")
-    assert bl.is_cli_arg_blocked("git@github.com:HongLouWang/The-Last-Math-Competition-AutoResolver.git")
+    assert bl.is_cli_arg_blocked("git@github.com:HongLouWang/The-Last-Math-Competition-AutoSolver.git")
     assert not bl.is_cli_arg_blocked("leanprover-community/mathlib4")
 
 
@@ -291,13 +291,13 @@ def test_isolated_execution_sanitizes_env_blocks_cli_and_sandboxes_fs(tmp_path: 
             curl_cmd = exec_args[:-3] + [
                 "curl",
                 "-sS",
-                "https://github.com/HongLouWang/The-Last-Math-Competition-AutoResolver",
+                "https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver",
             ]
             rc = subprocess.run(curl_cmd, cwd=ws, env=exec_env, capture_output=True, text=True, check=False)
             assert rc.returncode != 0
             assert "Blocked" in rc.stderr
 
-        # OS sandbox blocks reading AutoResolver repo and var/mirror
+        # OS sandbox blocks reading AutoSolver repo and var/mirror
         if available_fs_sandbox() is not None:
             for forbidden in (repo_root() / "AGENTS.md", fake_mirror / "secret_mirror.txt"):
                 read_cmd = exec_args[:-3] + [py_bin, "-c", f"open({str(forbidden)!r}).read()"]

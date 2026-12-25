@@ -1,4 +1,4 @@
-"""Redis Streams consumer and dispatcher for the AutoResolver control channel."""
+"""Redis Streams consumer and dispatcher for the AutoSolver control channel."""
 
 from __future__ import annotations
 

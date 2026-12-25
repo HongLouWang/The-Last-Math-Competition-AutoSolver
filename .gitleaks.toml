@@ -1,4 +1,4 @@
-title = "TLMC AutoResolver Gitleaks Config"
+title = "TLMC AutoSolver Gitleaks Config"
 
 [extend]
 useDefault = true

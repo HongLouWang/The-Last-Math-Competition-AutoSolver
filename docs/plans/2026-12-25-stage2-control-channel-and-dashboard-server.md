@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Extend the AutoResolver Redis Streams control channel (`src/tlmc/control/`) and the Django `Dashboard-Server` facade/auth layer (`dashboard/`) to expose 7-daemon heartbeats & Redis watermarks, `sync_runs`, multi-account non-secret governance, `tasks.resume` & `tasks.rebind_account`, safe workspace & `.tar.zst` artifact inspection + chunked `report.pdf` streaming, `tlmc ctx` trace/search queries, `prs.list(has_rejection)`, and Dashboard SQLite `Session` & `AuditLog` APIs.
+**Goal:** Extend the AutoSolver Redis Streams control channel (`src/tlmc/control/`) and the Django `Dashboard-Server` facade/auth layer (`dashboard/`) to expose 7-daemon heartbeats & Redis watermarks, `sync_runs`, multi-account non-secret governance, `tasks.resume` & `tasks.rebind_account`, safe workspace & `.tar.zst` artifact inspection + chunked `report.pdf` streaming, `tlmc ctx` trace/search queries, `prs.list(has_rejection)`, and Dashboard SQLite `Session` & `AuditLog` APIs.
 
-**Architecture:** All AutoResolver extensions register into `tlmc.control.registry.ACTIONS` via `tlmc.control.register_all()` and run inside the existing HMAC-SHA256 signed Redis Streams consumer (`tlmc run control`), preserving zero HTTP listeners on the resolver. `Dashboard-Server` expands `dashboard/facade.py`'s allow-listed route table, streams chunked PDF responses as `application/pdf`, and serves SQLite `Session` / `AuditLog` routes locally under `TokenAuthMiddleware`.
+**Architecture:** All AutoSolver extensions register into `tlmc.control.registry.ACTIONS` via `tlmc.control.register_all()` and run inside the existing HMAC-SHA256 signed Redis Streams consumer (`tlmc run control`), preserving zero HTTP listeners on the solver. `Dashboard-Server` expands `dashboard/facade.py`'s allow-listed route table, streams chunked PDF responses as `application/pdf`, and serves SQLite `Session` / `AuditLog` routes locally under `TokenAuthMiddleware`.
 
 **Tech Stack:** Python 3.12, SQLAlchemy 2.0, Pydantic v2, Redis-py, Zstandard, Django >= 5.2, Pytest + Fakeredis, Django `TestCase`.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **No HTTP listener in AutoResolver**: Never add FastAPI/Flask/aiohttp/HTTP ports to `tlmc`.
+- **No HTTP listener in AutoSolver**: Never add FastAPI/Flask/aiohttp/HTTP ports to `tlmc`.
 - **Credential zero-exposure**: `Account.encrypted_credentials`, `credentials_sha256`, `credentials_version`, `SK/sk.json`, OAuth tokens, GitHub PATs, and `Session.token_digest` must never be serialized or logged. Project `Account.metadata_json` strictly to `{"github_id", "fork_repo", "auth_mode", "has_zai_api_key"}`.
 - **Strict artifact boundary**: Workspace reads only under `Path(task.workspace_path).resolve()` (inside `runs_dir().resolve()`), rejecting symlinks pointing outside root and restricting paths to `submission/**` (no `.lake/**`, no `*.aux/*.log/*.fls/*.fdb_latexmk/*.synctex.gz`), `result.json`, `UNPROVABLE.md`, `problem/{ORIGINAL,HISTORY,REWORK}.md`, `.tlmc/reviews/round-*.json`. Never allow `.zcode`, `.gemini`, `.codex`, or `zcode-db*`.
 - **`.tar.zst` arcname stripping**: `snapshot_workspace` archives entries under `<task_id>/<relpath>`. Always strip the leading `<task_id>/` segment before allowlist matching and accept regular files (`ti.isfile()`) only.
@@ -22,7 +22,7 @@
 ## File Structure
 
 ```text
-The-Last-Math-Competition-AutoResolver/
+The-Last-Math-Competition-AutoSolver/
   src/tlmc/
     redis_state.py                    # Modify: service_heartbeat(), read_service_heartbeats(), watermark inspection
     services/loop.py                  # Modify: optional heartbeat_name param calling rs.service_heartbeat
@@ -43,7 +43,7 @@ The-Last-Math-Competition-AutoResolver/
     test_control_artifacts.py         # Create
     test_control_ctx.py               # Create
 
-The-Last-Math-Competition-AutoResolver-Dashboard-Server/
+The-Last-Math-Competition-AutoSolver-Dashboard-Server/
   dashboard/
     views_auth.py                     # Modify: sessions_list, session_revoke, sessions_revoke_others
     views_audit.py                    # Create: audit_logs_list (GET /api/v1/audit-logs)
@@ -56,7 +56,7 @@ The-Last-Math-Competition-AutoResolver-Dashboard-Server/
 
 ---
 
-### Task 1 (AutoResolver): Service Heartbeats, `system.health`, and `sync_runs.list`
+### Task 1 (AutoSolver): Service Heartbeats, `system.health`, and `sync_runs.list`
 
 **Files:**
 - Modify: `src/tlmc/redis_state.py`
@@ -360,7 +360,7 @@ git commit -m "feat(control): add daemon heartbeats, system.health, and sync_run
 
 ---
 
-### Task 2 (AutoResolver): Multi-Account Non-Secret Governance Actions (`accounts.*`)
+### Task 2 (AutoSolver): Multi-Account Non-Secret Governance Actions (`accounts.*`)
 
 **Files:**
 - Create: `src/tlmc/control/accounts_ops.py`
@@ -493,7 +493,7 @@ git commit -m "feat(control): add non-secret multi-account management actions"
 
 ---
 
-### Task 3 (AutoResolver): `tasks.resume`, `tasks.rebind_account`, and `prs.list(has_rejection)`
+### Task 3 (AutoSolver): `tasks.resume`, `tasks.rebind_account`, and `prs.list(has_rejection)`
 
 **Files:**
 - Modify: `src/tlmc/task_ops.py`
@@ -618,7 +618,7 @@ git commit -m "feat(control): add tasks.resume, tasks.rebind_account, and prs.li
 
 ---
 
-### Task 4 (AutoResolver): Safe Artifact Inspection, `.tar.zst` Round Snapshots & Chunked PDF Streaming
+### Task 4 (AutoSolver): Safe Artifact Inspection, `.tar.zst` Round Snapshots & Chunked PDF Streaming
 
 **Files:**
 - Create: `src/tlmc/control/artifacts_ops.py`
@@ -769,7 +769,7 @@ git commit -m "feat(control): add allow-listed artifact inspection, snapshot rea
 
 ---
 
-### Task 5 (AutoResolver): `tlmc ctx` Trace & Full-Text Search Control Actions (`ctx.*`)
+### Task 5 (AutoSolver): `tlmc ctx` Trace & Full-Text Search Control Actions (`ctx.*`)
 
 **Files:**
 - Create: `src/tlmc/control/ctx_ops.py`
@@ -869,10 +869,10 @@ git commit -m "feat(control): add ctx.runs, ctx.steps, and ctx.search read actio
 ### Task 6 (Dashboard-Server): Session Governance & `AuditLog` Endpoints
 
 **Files:**
-- Modify: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/views_auth.py`
-- Create: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/views_audit.py`
-- Modify: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/urls.py`
-- Test: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/tests/test_sessions_and_audit.py`
+- Modify: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/views_auth.py`
+- Create: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/views_audit.py`
+- Modify: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/urls.py`
+- Test: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/tests/test_sessions_and_audit.py`
 
 **Interfaces:**
 - Produces:
@@ -969,9 +969,9 @@ git commit -m "feat(auth,audit): add session governance and local AuditLog query
 ### Task 7 (Dashboard-Server): Expand `facade.py` Allowlist & Streaming PDF Endpoint
 
 **Files:**
-- Modify: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/facade.py`
-- Modify: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/urls.py`
-- Test: `The-Last-Math-Competition-AutoResolver-Dashboard-Server/dashboard/tests/test_facade_v2.py`
+- Modify: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/facade.py`
+- Modify: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/urls.py`
+- Test: `The-Last-Math-Competition-AutoSolver-Dashboard-Server/dashboard/tests/test_facade_v2.py`
 
 **Interfaces:**
 - Produces: Allow-listed `ROUTES` entries for all Stage 2 control actions, `_BOOL_QUERY_KEYS = frozenset({"has_rejection"})`, and `handle_task_artifact_pdf(request, task_id)` assembling sequential `artifacts.read_pdf_chunk` calls into `HttpResponse(..., content_type="application/pdf")`.
@@ -1069,15 +1069,15 @@ Expected: FAIL (`404` on `/api/v1/system/health`).
 - Add all Stage 2 `ROUTES` to `facade.py` (`system/health`, `sync-runs`, `accounts`, `accounts/<name>`, `accounts/<name>/{enable,disable,refresh,limits}`, `DELETE accounts/<name>`, `tasks/<uuid>/{resume,rebind-account,artifacts,artifacts/text}`, `problems/<11>/unprovable-report`, `ctx/runs`, `ctx/runs/<id>/steps`, `ctx/search`). Note: for `DELETE` requests with empty body, skip JSON parsing cleanly; if non-empty JSON body is sent, merge into `body`.
 - Register `path("api/v1/tasks/<uuid:task_id>/artifacts/pdf", facade.handle_task_artifact_pdf, name="api-v1-artifact-pdf")` in `urls.py` **before** `api/v1/<path:path>`, implementing `handle_task_artifact_pdf` with sequential `artifacts.read_pdf_chunk` calls (max 40 iterations) returning `HttpResponse(bytes(buf), content_type="application/pdf")` with `Cache-Control: no-store`.
 
-- [ ] **Step 4: Run full AutoResolver & Dashboard-Server test suites + lint + gitleaks**
+- [ ] **Step 4: Run full AutoSolver & Dashboard-Server test suites + lint + gitleaks**
 
 Run:
 ```bash
-# In AutoResolver root
+# In AutoSolver root
 ruff check src tests && .venv/bin/pytest && gitleaks detect --config .gitleaks.toml --no-banner
 
 # In Dashboard-Server
-cd The-Last-Math-Competition-AutoResolver-Dashboard-Server
+cd The-Last-Math-Competition-AutoSolver-Dashboard-Server
 ruff check . && .venv/bin/python manage.py check && .venv/bin/python manage.py makemigrations --check --dry-run && .venv/bin/python manage.py test && gitleaks detect --config .gitleaks.toml --no-banner
 ```
 Expected: All checks PASS.
@@ -1085,7 +1085,7 @@ Expected: All checks PASS.
 - [ ] **Step 5: Commit in `Dashboard-Server` (and update submodule pointer in root repo after verifying)**
 
 ```bash
-cd The-Last-Math-Competition-AutoResolver-Dashboard-Server
+cd The-Last-Math-Competition-AutoSolver-Dashboard-Server
 git add dashboard/facade.py dashboard/urls.py dashboard/tests/test_facade_v2.py
 git commit -m "feat(facade): expose Stage 2 control routes and chunked PDF streaming"
 ```

@@ -1,9 +1,9 @@
-[submodule "The-Last-Math-Competition-AutoResolver-Dashboard-Server"]
-	path = The-Last-Math-Competition-AutoResolver-Dashboard-Server
-	url = https://github.com/HongLouWang/The-Last-Math-Competition-AutoResolver-Dashboard-Server.git
-[submodule "The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend"]
-	path = The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend
-	url = https://github.com/HongLouWang/The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend.git
-[submodule "The-Last-Math-Competition-AutoResolver-Terminal"]
-	path = The-Last-Math-Competition-AutoResolver-Terminal
-	url = https://github.com/HongLouWang/The-Last-Math-Competition-AutoResolver-Terminal.git
+[submodule "The-Last-Math-Competition-AutoSolver-Dashboard-Server"]
+	path = The-Last-Math-Competition-AutoSolver-Dashboard-Server
+	url = https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver-Dashboard-Server.git
+[submodule "The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend"]
+	path = The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend
+	url = https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend.git
+[submodule "The-Last-Math-Competition-AutoSolver-Terminal"]
+	path = The-Last-Math-Competition-AutoSolver-Terminal
+	url = https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver-Terminal.git

@@ -1,4 +1,4 @@
-# TLMC AutoResolver — Design Spec
+# TLMC AutoSolver — Design Spec
 
 - **Date:** 2026-12-22
 - **Status:** Approved in design review (sections 1–4), pending written-spec review

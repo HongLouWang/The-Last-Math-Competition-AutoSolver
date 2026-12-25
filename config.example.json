@@ -26,7 +26,7 @@
     "block_configured_repos": true,
     "blocked_urls": [
       "github.com/RSI-Labs/The-Last-Math-Competition",
-      "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver"
+      "github.com/HongLouWang/The-Last-Math-Competition-AutoSolver"
     ],
     "extra_blocked_paths": []
   }

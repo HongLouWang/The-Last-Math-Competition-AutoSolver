@@ -1,4 +1,4 @@
-# TLMC AutoResolver — guide for coding agents and contributors
+# TLMC AutoSolver — guide for coding agents and contributors
 
 This repository contains `tlmc`, an unofficial pipeline that attempts conjectures from
 [The Last Math Competition](https://github.com/RSI-Labs/The-Last-Math-Competition) with AI agents:

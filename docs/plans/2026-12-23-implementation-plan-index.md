@@ -4,8 +4,8 @@ Spec: `docs/design/2026-12-23-dashboard-control-and-pr-rework-design.md`
 
 | Plan | Scope | Repo |
 |---|---|---|
-| [A — Resolver rework service](2026-12-23-A-resolver-rework-service.md) | `ReworkCfg`, schema/migration 0003, policy, PR feedback collector, summarizer, worker/submitter hooks, `pr-rework` service | AutoResolver |
-| [B — Redis control channel](2026-12-23-B-control-channel.md) | config store (whitelist + revisions), signed Redis Streams protocol, `tlmc run control` consumer, read/write actions (no HTTP server) | AutoResolver |
+| [A — Solver rework service](2026-12-23-A-solver-rework-service.md) | `ReworkCfg`, schema/migration 0003, policy, PR feedback collector, summarizer, worker/submitter hooks, `pr-rework` service | AutoSolver |
+| [B — Redis control channel](2026-12-23-B-control-channel.md) | config store (whitelist + revisions), signed Redis Streams protocol, `tlmc run control` consumer, read/write actions (no HTTP server) | AutoSolver |
 | [C — Dashboard Server + Frontend](2026-12-23-C-dashboard-server-and-frontend.md) | access key + sessions, Redis RPC client + `/api/v1` facade, CORS, React gate and pages | Dashboard-Server, Dashboard-Server-Frontend |
 
 ## Execution order

@@ -41,7 +41,7 @@ def test_spawner_runs_cli_detached(tmp_path: Path):
         if not sp._children:
             break
         time.sleep(0.1)
-    assert "TLMC AutoResolver" in (tmp_path / "help.log").read_text()
+    assert "TLMC AutoSolver" in (tmp_path / "help.log").read_text()
 
 
 def test_run_loop_backs_off_and_stops():

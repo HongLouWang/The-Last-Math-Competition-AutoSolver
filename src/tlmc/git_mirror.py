@@ -66,8 +66,8 @@ class GitMirror:
             self._git("init", "-b", "main")
             self._git("remote", "add", "upstream", self._url_for(self.upstream_repo))
             self._git("remote", "add", "origin", self._url_for(self.fork_repo))
-            self._git("config", "user.name", "tlmc-autoresolver")
-            self._git("config", "user.email", "tlmc-autoresolver@users.noreply.github.com")
+            self._git("config", "user.name", "tlmc-autosolver")
+            self._git("config", "user.email", "tlmc-autosolver@users.noreply.github.com")
 
     def fetch_upstream(self) -> str:
         self._git("fetch", "--prune", "upstream", "main", auth=True)

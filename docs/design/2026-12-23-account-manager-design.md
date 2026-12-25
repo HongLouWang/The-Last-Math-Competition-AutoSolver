@@ -1,8 +1,8 @@
-# TLMC AutoResolver — Multi-Account & Quota Manager Design Spec
+# TLMC AutoSolver — Multi-Account & Quota Manager Design Spec
 
 - **Date:** 2026-12-23
 - **Status:** Drafted after design review (sections 1–4 approved), pending written-spec review
-- **Depends on:** `docs/superpowers/specs/2026-12-22-tlmc-autoresolver-design.md`
+- **Depends on:** `docs/superpowers/specs/2026-12-22-tlmc-autosolver-design.md`
 - **Scope:** An in-process + background-supervised **Account Manager** subsystem inside `tlmc`
   that manages multi-account credentials, OAuth / refresh-token lifecycles, isolated per-account
   CLI runtime sandboxes, and multi-dimensional quota / concurrency / rate-limit governance across

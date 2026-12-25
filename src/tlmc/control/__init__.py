@@ -1,4 +1,4 @@
-"""Signed Redis Streams control channel for AutoResolver (no HTTP server)."""
+"""Signed Redis Streams control channel for AutoSolver (no HTTP server)."""
 
 from __future__ import annotations
 

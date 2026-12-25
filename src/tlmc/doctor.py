@@ -184,7 +184,7 @@ def run_doctor(
     pg_probe: Callable[[str], CheckRow] | None = None,
     redis_probe: Callable[[str], CheckRow] | None = None,
 ) -> list[CheckRow]:
-    """Run non-destructive environment checks for TLMC AutoResolver."""
+    """Run non-destructive environment checks for TLMC AutoSolver."""
     rows: list[CheckRow] = []
 
     # 1. Python

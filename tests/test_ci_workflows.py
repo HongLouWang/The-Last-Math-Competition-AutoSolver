@@ -12,9 +12,9 @@ FORBIDDEN_HOST_PORT_RE = re.compile(
 )
 
 SUBMODULE_DIRS = (
-    "The-Last-Math-Competition-AutoResolver-Dashboard-Server",
-    "The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend",
-    "The-Last-Math-Competition-AutoResolver-Terminal",
+    "The-Last-Math-Competition-AutoSolver-Dashboard-Server",
+    "The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend",
+    "The-Last-Math-Competition-AutoSolver-Terminal",
 )
 
 

@@ -17,8 +17,8 @@ SK/*
 config.json
 AGENTS.local.md
 The-Last-Math-Competition/
-The-Last-Math-Competition-AutoResolver-Dashboard-Server/
-The-Last-Math-Competition-AutoResolver-Dashboard-Server-Frontend/
-The-Last-Math-Competition-AutoResolver-Terminal/
+The-Last-Math-Competition-AutoSolver-Dashboard-Server/
+The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/
+The-Last-Math-Competition-AutoSolver-Terminal/
 captures/
 out/

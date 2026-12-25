@@ -223,12 +223,12 @@ __marimo__/
 .streamlit/secrets.toml
 
 
-# AutoResolver secrets (DB/Redis URLs, GitHub token, z.ai API key). Never commit anything
+# AutoSolver secrets (DB/Redis URLs, GitHub token, z.ai API key). Never commit anything
 # in SK/ except the documented example file.
 /SK/*
 !/SK/sk.json.example
 
-# AutoResolver runtime state: upstream mirror, task workspaces, review sandboxes, context archives.
+# AutoSolver runtime state: upstream mirror, task workspaces, review sandboxes, context archives.
 /var/
 
 # Personal deployment config (copy config.example.json to config.json and edit).

@@ -1,4 +1,4 @@
-"""Redis Streams RPC client for the AutoResolver control channel."""
+"""Redis Streams RPC client for the AutoSolver control channel."""
 
 from __future__ import annotations
 

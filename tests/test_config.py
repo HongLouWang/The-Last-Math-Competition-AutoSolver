@@ -27,7 +27,7 @@ def test_repo_config_json_loads_with_spec_defaults():
     assert s.isolation.filesystem is True
     assert s.isolation.network is True
     assert "github.com/RSI-Labs/The-Last-Math-Competition" in s.effective_blocked_urls()
-    assert "github.com/HongLouWang/The-Last-Math-Competition-AutoResolver" in s.effective_blocked_urls()
+    assert "github.com/HongLouWang/The-Last-Math-Competition-AutoSolver" in s.effective_blocked_urls()
 
 
 def test_unknown_key_is_rejected(tmp_path: Path):
