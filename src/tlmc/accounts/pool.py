@@ -15,7 +15,7 @@ from sqlalchemy import Engine, func, select
 from tlmc.accounts.adapters.base import ProviderAdapter
 from tlmc.accounts.crypto import MasterKeyRing
 from tlmc.accounts.leases import AccountLeaseStore
-from tlmc.accounts.models import AccountLease, AccountRecord, AccountRole, AuthRevokedError
+from tlmc.accounts.models import AGENT_PROVIDERS, AccountLease, AccountRecord, AccountRole, AuthRevokedError
 from tlmc.accounts.sandbox import SandboxManager
 from tlmc.accounts.selector import CandidateInput, rank_candidates
 from tlmc.agents.base import FailureKind
@@ -74,7 +74,7 @@ class AccountPool:
         if self.keyring is None:
             return False
         with session_scope(self.engine) as s:
-            return s.scalar(select(Account.id).where(Account.provider.in_(("zcode", "agy", "codex"))).limit(1)) is not None
+            return s.scalar(select(Account.id).where(Account.provider.in_(AGENT_PROVIDERS)).limit(1)) is not None
 
     def has_github_accounts(self, role: str | None = None) -> bool:
         if self.keyring is None:

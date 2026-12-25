@@ -873,7 +873,19 @@ def _account_sandbox_rw_paths(env_overrides: dict[str, str] | None, accounts_bas
         return []
     acc_root = _resolve_path(accounts_base)
     out: list[Path] = []
-    for key in ("HOME", "ZCODE_DATA_BASE_DIR", "ZCODE_HOME", "CODEX_HOME", "TLMC_AGY_HOME"):
+    for key in (
+        "HOME",
+        "ZCODE_DATA_BASE_DIR",
+        "ZCODE_HOME",
+        "CODEX_HOME",
+        "TLMC_AGY_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "OPENCODE_DATA_DIR",
+        "MINIMAX_DATA_DIR",
+        "CLAUDE_CONFIG_DIR",
+    ):
         val = env_overrides.get(key)
         if not val:
             continue

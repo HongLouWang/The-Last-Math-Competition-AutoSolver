@@ -9,8 +9,11 @@ import pytest
 
 from tlmc.accounts.adapters.agy import AgyAdapter
 from tlmc.accounts.adapters.base import jwt_exp_utc
+from tlmc.accounts.adapters.claudecode import ClaudeCodeAdapter
 from tlmc.accounts.adapters.codex import CodexAdapter
 from tlmc.accounts.adapters.github import GitHubAdapter
+from tlmc.accounts.adapters.mcode import MCodeAdapter
+from tlmc.accounts.adapters.opencode import OpenCodeAdapter
 from tlmc.accounts.adapters.zcode import ZCodeAdapter
 from tlmc.accounts.models import AccountRecord, AuthRevokedError
 from tlmc.proc import CmdResult
@@ -172,3 +175,51 @@ def test_zcode_adapter_materializes_env_and_probes_glm_quota(tmp_path: Path):
     assert env["ZCODE_HOME"] == str(home / ".zcode")
     readings = adapter.probe_quota(_dummy_account("zcode"), home, creds)
     assert {r.window for r in readings} == {"5h", "weekly"}
+
+
+def test_opencode_mcode_claudecode_adapters_materialize_env_and_sync_back(tmp_path: Path):
+    # OpenCode
+    oc = OpenCodeAdapter()
+    oc_home = tmp_path / "oc"
+    oc_creds = {"auth_json": {"anthropic": {"email": "oc@example.com"}}, "api_key": "oc_key"}
+    oc.materialize(oc_home, oc_creds)
+    oc_env = oc.build_env(oc_home, oc_creds, {"PATH": "/usr/bin"})
+    assert oc_env["OPENCODE_DATA_DIR"] == str(oc_home / ".local" / "share" / "opencode")
+    assert oc_env["OPENCODE_API_KEY"] == "oc_key"
+    assert oc.infer_subject(oc_creds) == "oc@example.com"
+    (oc_home / ".local" / "share" / "opencode" / "auth.json").write_text(
+        json.dumps({"anthropic": {"email": "updated@example.com"}}),
+        encoding="utf-8",
+    )
+    assert oc.extract_from_sandbox(oc_home, oc_creds)["auth_json"]["anthropic"]["email"] == "updated@example.com"
+    assert {r.window for r in oc.probe_quota(_dummy_account("opencode"), oc_home, oc_creds)} == {"5h", "weekly"}
+
+    # MCode
+    mc = MCodeAdapter()
+    mc_home = tmp_path / "mc"
+    mc_creds = {"auth_json": {"email": "mc@example.com"}, "credentials_json": {}, "api_key": "mc_key"}
+    mc.materialize(mc_home, mc_creds)
+    mc_env = mc.build_env(mc_home, mc_creds, {"PATH": "/usr/bin"})
+    assert mc_env["MINIMAX_DATA_DIR"] == str(mc_home / ".minimax")
+    assert mc_env["MCODE_PROVIDER_API_KEY"] == "mc_key"
+    assert mc.infer_subject(mc_creds) == "mc@example.com"
+    assert mc.extract_from_sandbox(mc_home, mc_creds)["auth_json"]["email"] == "mc@example.com"
+    assert {r.window for r in mc.probe_quota(_dummy_account("mcode"), mc_home, mc_creds)} == {"5h", "weekly"}
+
+    # Claude Code
+    cc = ClaudeCodeAdapter()
+    cc_home = tmp_path / "cc"
+    exp_ms = int(datetime(2027, 1, 1, 0, 0, tzinfo=UTC).timestamp() * 1000)
+    cc_creds = {
+        "credentials_json": {"claudeAiOauth": {"expiresAt": exp_ms, "subscriptionType": "max"}},
+        "claude_json": {"oauthAccount": {"emailAddress": "cc@example.com"}},
+        "oauth_token": "tok_oauth",
+    }
+    cc.materialize(cc_home, cc_creds)
+    cc_env = cc.build_env(cc_home, cc_creds, {"PATH": "/usr/bin"})
+    assert cc_env["CLAUDE_CONFIG_DIR"] == str(cc_home / ".claude")
+    assert cc_env["CLAUDE_CODE_OAUTH_TOKEN"] == "tok_oauth"
+    assert cc.infer_subject(cc_creds) == "cc@example.com"
+    assert cc.infer_expiry(cc_creds) == datetime(2027, 1, 1, 0, 0, tzinfo=UTC)
+    assert cc.extract_from_sandbox(cc_home, cc_creds)["credentials_json"]["claudeAiOauth"]["subscriptionType"] == "max"
+    assert {r.window for r in cc.probe_quota(_dummy_account("claudecode"), cc_home, cc_creds)} == {"5h", "weekly"}

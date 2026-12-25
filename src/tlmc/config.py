@@ -21,7 +21,8 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-AgentCliId = Literal["zcode", "agy", "codex"]
+AGENT_CLIS: tuple[str, ...] = ("zcode", "agy", "codex", "opencode", "mcode", "claudecode")
+AgentCliId = Literal["zcode", "agy", "codex", "opencode", "mcode", "claudecode"]
 SelectionPolicy = Literal["earliest_reset_balanced", "most_headroom", "priority_drain"]
 IsolationRole = Literal["triage", "prover", "reviewer"]
 

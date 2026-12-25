@@ -12,6 +12,14 @@ from pathlib import Path
 from sqlalchemy import Engine, delete, select
 
 from tlmc.archiver.codex import codex_steps, copy_codex_run
+from tlmc.archiver.extra_agents import (
+    claudecode_steps,
+    copy_claudecode_run,
+    copy_mcode_run,
+    copy_opencode_run,
+    mcode_steps,
+    opencode_steps,
+)
 from tlmc.archiver.sources import (
     copy_agy_conversation,
     copy_file,
@@ -36,6 +44,9 @@ class ArchiveRoots:
     agy_home: Path
     accounts_base: Path | None = None
     codex_home: Path | None = None
+    opencode_data: Path | None = None
+    mcode_home: Path | None = None
+    claude_home: Path | None = None
 
 
 def classify(rel: Path) -> str:
@@ -123,6 +134,44 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         for tr in copy_codex_run(c_home, run.session_id, logs, out, since=run.started_at):
             steps += codex_steps(tr)
+        files += _collect(out)
+    elif run.agent == "opencode":
+        out = base / "opencode" / tag
+        oc_data = (
+            (sbx_home / ".local" / "share" / "opencode")
+            if (sbx_home and (sbx_home / ".local" / "share" / "opencode").is_dir())
+            else (roots.opencode_data or (Path.home() / ".local" / "share" / "opencode"))
+        )
+        logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
+        transcripts, db_parts = copy_opencode_run(oc_data, run.session_id, logs, out, since=run.started_at)
+        if db_parts:
+            steps += opencode_steps(out / "parts.jsonl", db_parts=db_parts)
+        else:
+            for tr in transcripts:
+                steps += opencode_steps(tr)
+        files += _collect(out)
+    elif run.agent == "mcode":
+        out = base / "mcode" / tag
+        m_home = (
+            (sbx_home / ".minimax")
+            if (sbx_home and (sbx_home / ".minimax").is_dir())
+            else (roots.mcode_home or (Path.home() / ".minimax"))
+        )
+        logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
+        for tr in copy_mcode_run(m_home, run.session_id, logs, out, since=run.started_at):
+            steps += mcode_steps(tr)
+        files += _collect(out)
+    elif run.agent == "claudecode":
+        out = base / "claudecode" / tag
+        cc_home = (
+            (sbx_home / ".claude")
+            if (sbx_home and (sbx_home / ".claude").is_dir())
+            else (roots.claude_home or (Path.home() / ".claude"))
+        )
+        logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
+        sess_files, cli_outs = copy_claudecode_run(cc_home, run.session_id, logs, out, since=run.started_at)
+        for tr in (sess_files or cli_outs):
+            steps += claudecode_steps(tr)
         files += _collect(out)
     if task is not None and run.role == "prover" and task.workspace_path and Path(task.workspace_path).is_dir():
         snap = base / "workspace" / f"{tag}.tar.zst"

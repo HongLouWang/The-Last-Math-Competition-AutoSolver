@@ -40,6 +40,8 @@ class QuotaGate:
         self._rs.r.delete(f"tlmc:cache:quota:{provider}")
 
     def check(self, provider: str, role: QuotaRole | None = None) -> QuotaStatus:
+        if provider not in self._probes:
+            return QuotaStatus(provider, True, [], None, None)
         cfg = self._settings_fn().quota
         cached = self._rs.cache_get(f"quota:{provider}")
         if cached is not None:

@@ -28,7 +28,7 @@ def default_roles_for(provider: ProviderId, has_fork: bool = False) -> list[str]
         return ["triage", "prover"]
     if provider == "agy":
         return ["reviewer"]
-    if provider == "codex":
+    if provider in ("codex", "opencode", "mcode", "claudecode"):
         return ["triage", "prover", "reviewer"]
     return ["sync", "submit"] if has_fork else ["sync"]
 
@@ -94,6 +94,54 @@ def discover_ambient_entries(
             weekly_token_limit=None, daily_request_limit=None,
             metadata_json={"auth_mode": auth_obj.get("auth_mode") or "chatgpt"},
             credentials={"auth_json": auth_obj},
+        ))
+
+    oc_auth = home_dir / ".local" / "share" / "opencode" / "auth.json"
+    if oc_auth.is_file():
+        oc_obj = json.loads(oc_auth.read_text(encoding="utf-8"))
+        oc_cfg_path = home_dir / ".config" / "opencode" / "opencode.json"
+        oc_cfg = json.loads(oc_cfg_path.read_text(encoding="utf-8")) if oc_cfg_path.is_file() else None
+        entries.append(BundleAccountEntry(
+            name=f"{prefix}-opencode", provider="opencode", subject=None,
+            roles=default_roles_for("opencode"), priority=100, max_concurrent=2,
+            weekly_min=None, five_hour_min=None, daily_token_limit=None,
+            weekly_token_limit=None, daily_request_limit=None,
+            metadata_json={},
+            credentials={"auth_json": oc_obj, "config_json": oc_cfg},
+        ))
+
+    mc_auth = home_dir / ".minimax" / "auth.json"
+    mc_cred = home_dir / ".minimax" / "credentials.json"
+    if mc_auth.is_file() or mc_cred.is_file():
+        mc_cfg_path = home_dir / ".minimax" / "config.yaml"
+        entries.append(BundleAccountEntry(
+            name=f"{prefix}-mcode", provider="mcode", subject=None,
+            roles=default_roles_for("mcode"), priority=100, max_concurrent=2,
+            weekly_min=None, five_hour_min=None, daily_token_limit=None,
+            weekly_token_limit=None, daily_request_limit=None,
+            metadata_json={},
+            credentials={
+                "auth_json": json.loads(mc_auth.read_text(encoding="utf-8")) if mc_auth.is_file() else {},
+                "credentials_json": json.loads(mc_cred.read_text(encoding="utf-8")) if mc_cred.is_file() else {},
+                "config_yaml": mc_cfg_path.read_text(encoding="utf-8") if mc_cfg_path.is_file() else None,
+            },
+        ))
+
+    cc_cred = home_dir / ".claude" / ".credentials.json"
+    if cc_cred.is_file():
+        cc_obj = json.loads(cc_cred.read_text(encoding="utf-8"))
+        cc_cfg_path = home_dir / ".claude.json"
+        if not cc_cfg_path.is_file():
+            cc_cfg_path = home_dir / ".claude" / ".claude.json"
+        cc_cfg = json.loads(cc_cfg_path.read_text(encoding="utf-8")) if cc_cfg_path.is_file() else None
+        cc_subj = ((cc_cfg or {}).get("oauthAccount") or {}).get("emailAddress")
+        entries.append(BundleAccountEntry(
+            name=f"{prefix}-claudecode", provider="claudecode", subject=cc_subj,
+            roles=default_roles_for("claudecode"), priority=100, max_concurrent=2,
+            weekly_min=None, five_hour_min=None, daily_token_limit=None,
+            weekly_token_limit=None, daily_request_limit=None,
+            metadata_json={},
+            credentials={"credentials_json": cc_obj, "claude_json": cc_cfg},
         ))
 
     gh_tok = sk_raw.get("github_token")
@@ -214,5 +262,47 @@ def run_interactive_login_in_sandbox(
             subprocess.run(["codex", "login", "--device-auth"], env=env, check=True)
         auth_obj = json.loads((staging_home / ".codex" / "auth.json").read_text(encoding="utf-8"))
         return {"auth_json": auth_obj}, {"auth_mode": auth_obj.get("auth_mode") or "chatgpt"}
+
+    if provider == "opencode":
+        env["HOME"] = str(staging_home)
+        env["XDG_DATA_HOME"] = str(staging_home / ".local" / "share")
+        env["XDG_CONFIG_HOME"] = str(staging_home / ".config")
+        env["OPENCODE_DATA_DIR"] = str(staging_home / ".local" / "share" / "opencode")
+        if api_key:
+            return {"auth_json": {}, "api_key": api_key.strip()}, {"auth_mode": "api_key"}
+        subprocess.run(["opencode", "auth", "login"], env=env, check=True)
+        auth_path = staging_home / ".local" / "share" / "opencode" / "auth.json"
+        auth_obj = json.loads(auth_path.read_text(encoding="utf-8")) if auth_path.is_file() else {}
+        return {"auth_json": auth_obj, "config_json": None}, {"auth_mode": "oauth"}
+
+    if provider == "mcode":
+        env["HOME"] = str(staging_home)
+        env["MINIMAX_DATA_DIR"] = str(staging_home / ".minimax")
+        if api_key:
+            return {"auth_json": {}, "credentials_json": {}, "api_key": api_key.strip()}, {"auth_mode": "api_key"}
+        subprocess.run(["mcode", "login"], env=env, check=True)
+        auth_path = staging_home / ".minimax" / "auth.json"
+        cred_path = staging_home / ".minimax" / "credentials.json"
+        cfg_path = staging_home / ".minimax" / "config.yaml"
+        return {
+            "auth_json": json.loads(auth_path.read_text(encoding="utf-8")) if auth_path.is_file() else {},
+            "credentials_json": json.loads(cred_path.read_text(encoding="utf-8")) if cred_path.is_file() else {},
+            "config_yaml": cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else None,
+        }, {"auth_mode": "oauth"}
+
+    if provider == "claudecode":
+        from tlmc.agents.claudecode import resolve_claude_binary
+
+        env["HOME"] = str(staging_home)
+        env["CLAUDE_CONFIG_DIR"] = str(staging_home / ".claude")
+        if api_key:
+            return {"credentials_json": {}, "api_key": api_key.strip()}, {"auth_mode": "api_key"}
+        subprocess.run([resolve_claude_binary(), "auth", "login"], env=env, check=True)
+        cred_path = staging_home / ".claude" / ".credentials.json"
+        cfg_path = staging_home / ".claude.json"
+        return {
+            "credentials_json": json.loads(cred_path.read_text(encoding="utf-8")) if cred_path.is_file() else {},
+            "claude_json": json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None,
+        }, {"auth_mode": "oauth"}
 
     raise ValueError(f"unsupported provider: {provider}")

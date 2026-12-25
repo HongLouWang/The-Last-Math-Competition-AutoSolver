@@ -307,9 +307,10 @@ def run_doctor(
             rows.append(CheckRow("gh", "WARN", "gh not authenticated", "set github_token / TLMC_GITHUB_TOKEN or run `gh auth login`"))
 
     # 10. Configured Agent CLIs
+    cli_binaries: dict[str, tuple[str, ...]] = {"claudecode": ("claude", "claudecode")}
     if settings is not None:
         clis = sorted({spec.cli for chain in (settings.triage.chain(), settings.prover.chain(), settings.reviewer.chain()) for spec in chain})
-        missing_clis = [c for c in clis if not which_fn(c)]
+        missing_clis = [c for c in clis if not any(which_fn(b) for b in cli_binaries.get(c, (c,)))]
         if missing_clis:
             rows.append(
                 CheckRow(

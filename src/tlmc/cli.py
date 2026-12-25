@@ -218,7 +218,7 @@ def quota() -> None:
     from tlmc.accounts.pool import row_to_record
     from tlmc.db.models import Account
     from tlmc.db.session import utcnow
-    from tlmc.wiring import build_account_pool, build_quota_gate
+    from tlmc.wiring import build_account_pool, build_quota_gate, single_account_quota_provider
 
     ctx = build_context()
     pool = build_account_pool(ctx)
@@ -226,7 +226,8 @@ def quota() -> None:
         gate = build_quota_gate(ctx)
         for provider in ("glm", "gemini"):
             gate.invalidate(provider)
-        for role, provider in (("triage", "glm"), ("prover", "glm"), ("reviewer", "gemini")):
+        for role in ("triage", "prover", "reviewer"):
+            provider = single_account_quota_provider(getattr(ctx.settings, role).cli)
             st = gate.check(provider, role=role)
             w_min, h_min = ctx.settings.quota.thresholds_for(role)
             windows = ", ".join(f"{r.window}={r.remaining:.0%} (reset {r.reset_at:%Y-%m-%d %H:%M}Z)" if r.reset_at
@@ -453,11 +454,16 @@ def triage_batch() -> None:
     """Run one triage batch (spawned by the scheduler)."""
     import os
 
-    from tlmc.agents.zcode import ZCodeRunner
     from tlmc.config import load_settings
     from tlmc.paths import var_dir
     from tlmc.triage import run_triage_batch
-    from tlmc.wiring import build_account_pool, build_quota_gate, runner_for_lease
+    from tlmc.wiring import (
+        build_account_pool,
+        build_quota_gate,
+        runner_for_lease,
+        runner_for_role,
+        single_account_quota_provider,
+    )
 
     c = build_context()
     owner = f"triage:{os.getpid()}"
@@ -465,12 +471,13 @@ def triage_batch() -> None:
         typer.echo("another triage batch is running")
         return
     try:
-        pool = build_account_pool(c)
-        if not pool.has_agent_accounts() and not build_quota_gate(c).check("glm", role="triage").ok:
-            typer.echo("GLM quota below threshold; skipping triage")
-            return
         s = load_settings()
-        runner = ZCodeRunner(s.prover, reasoning_level=s.triage.reasoning_level)
+        pool = build_account_pool(c)
+        qprov = single_account_quota_provider(s.triage.cli)
+        if not pool.has_agent_accounts() and not build_quota_gate(c).check(qprov, role="triage").ok:
+            typer.echo(f"{qprov} quota below threshold; skipping triage")
+            return
+        runner = runner_for_role(s, "triage")
         n = run_triage_batch(
             c.engine, runner, s, c.redis_state, var_dir() / "triage",
             account_pool=pool, runner_factory=lambda lease: runner_for_lease(load_settings(), lease),

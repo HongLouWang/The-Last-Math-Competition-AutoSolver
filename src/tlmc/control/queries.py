@@ -142,14 +142,15 @@ def handle_quota(ctx: Any, _body: EmptyBody, _actor: str) -> dict[str, Any]:
     from tlmc.accounts.pool import row_to_record
     from tlmc.db.models import Account
     from tlmc.db.session import utcnow
-    from tlmc.wiring import build_account_pool, build_quota_gate
+    from tlmc.wiring import build_account_pool, build_quota_gate, single_account_quota_provider
 
     settings = _settings_for(ctx)
     pool = build_account_pool(ctx)
     if not pool.is_managed_mode():
         gate = build_quota_gate(ctx)
         roles: dict[str, Any] = {}
-        for role, provider in (("triage", "glm"), ("prover", "glm"), ("reviewer", "gemini")):
+        for role in ("triage", "prover", "reviewer"):
+            provider = single_account_quota_provider(getattr(settings, role).cli)
             try:
                 st = gate.check(provider, role=role)
                 w_min, h_min = settings.quota.thresholds_for(role)

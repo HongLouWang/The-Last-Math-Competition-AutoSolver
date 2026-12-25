@@ -52,4 +52,7 @@ def archive_roots() -> ArchiveRoots:
         agy_home=AGY_HOME,
         accounts_base=accounts_dir(),
         codex_home=Path.home() / ".codex",
+        opencode_data=Path.home() / ".local" / "share" / "opencode",
+        mcode_home=Path.home() / ".minimax",
+        claude_home=Path.home() / ".claude",
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 from tlmc.accounts.adapters import build_default_adapters
 from tlmc.accounts.crypto import CredentialDecryptionError, MasterKeyRing
@@ -10,10 +11,13 @@ from tlmc.accounts.models import AccountLease
 from tlmc.accounts.pool import AccountPool
 from tlmc.agents.agy import AgyRunner
 from tlmc.agents.base import AgentRunner
+from tlmc.agents.claudecode import ClaudeCodeRunner
 from tlmc.agents.codex import CodexRunner
+from tlmc.agents.mcode import MCodeRunner
+from tlmc.agents.opencode import OpenCodeRunner
 from tlmc.agents.zcode import ZCODE_LOG_DIR, ZCodeRunner
 from tlmc.checker import run_checks
-from tlmc.config import ProverCfg, ReviewerCfg, Settings, load_settings
+from tlmc.config import ProverCfg, ReviewerCfg, RoleAgentSpec, Settings, load_settings
 from tlmc.context import AppContext
 from tlmc.lean_template import ensure_template
 from tlmc.paths import accounts_dir, archive_dir, mirror_dir, reviews_dir, runs_dir, templates_dir
@@ -27,7 +31,21 @@ CLI_LABELS: dict[str, str] = {
     "zcode": "ZCode CLI",
     "agy": "Antigravity CLI",
     "codex": "Codex CLI",
+    "opencode": "OpenCode CLI",
+    "mcode": "MiniMax Code CLI",
+    "claudecode": "Claude Code CLI",
 }
+
+AgentRoleKind = Literal["triage", "prover", "reviewer"]
+
+
+def single_account_quota_provider(cli: str) -> str:
+    """Map an AgentCliId onto its single-account QuotaGate provider key."""
+    if cli == "zcode":
+        return "glm"
+    if cli == "agy":
+        return "gemini"
+    return cli
 
 
 def build_keyring(ctx: AppContext) -> MasterKeyRing | None:
@@ -57,33 +75,93 @@ def build_account_pool(ctx: AppContext) -> AccountPool:
     )
 
 
-def runner_for_lease(settings: Settings, lease: AccountLease) -> AgentRunner:
+def runner_for_spec(
+    settings: Settings,
+    spec: RoleAgentSpec,
+    *,
+    role: AgentRoleKind = "prover",
+    quota_probe=None,
+) -> AgentRunner:
+    """Instantiate an ``AgentRunner`` for ``spec`` and ``role`` across all 6 CLIs."""
     schema = templates_dir() / "review.schema.json"
-    if lease.provider == "zcode":
+    if spec.cli == "zcode":
         cfg = ProverCfg(
             cli="zcode",
-            model=lease.model or settings.prover.model,
-            reasoning_level=lease.reasoning_level or settings.prover.reasoning_level,
+            model=spec.model or settings.prover.model,
+            reasoning_level=spec.reasoning_level or settings.prover.reasoning_level,
             timeout_hours=settings.prover.timeout_hours,
             session_db_per_task=settings.prover.session_db_per_task,
         )
         return ZCodeRunner(cfg, reasoning_level=cfg.reasoning_level)
-    if lease.provider == "agy":
+    if spec.cli == "agy":
         rcfg = ReviewerCfg(
             cli="agy",
-            model=lease.model or settings.reviewer.model,
-            effort=lease.effort,
+            model=spec.model or settings.reviewer.model,
+            effort=spec.effort,
+            reasoning_level=spec.reasoning_level,
             timeout_hours=settings.reviewer.timeout_hours,
             isolated_project=settings.reviewer.isolated_project,
         )
-        return AgyRunner(rcfg, schema)
-    if lease.provider == "codex":
+        return AgyRunner(rcfg, schema, quota_probe=quota_probe)
+    if spec.cli == "codex":
         return CodexRunner(
-            model=lease.model or "gpt-5.4",
-            effort=lease.effort or "high",
+            model=spec.model or "gpt-5.4",
+            effort=spec.effort or "high",
             schema_path=schema,
+            quota_probe=quota_probe,
         )
-    raise ValueError(f"unsupported agent provider on lease: {lease.provider}")
+    if spec.cli == "opencode":
+        return OpenCodeRunner(
+            model=spec.model or None,
+            reasoning_level=spec.reasoning_level,
+            effort=spec.effort,
+            schema_path=schema,
+            quota_probe=quota_probe,
+        )
+    if spec.cli == "mcode":
+        return MCodeRunner(
+            model=spec.model or None,
+            reasoning_level=spec.reasoning_level,
+            effort=spec.effort,
+            schema_path=schema,
+            quota_probe=quota_probe,
+        )
+    if spec.cli == "claudecode":
+        return ClaudeCodeRunner(
+            model=spec.model or None,
+            effort=spec.effort,
+            schema_path=schema,
+            quota_probe=quota_probe,
+        )
+    raise ValueError(f"unsupported agent CLI: {spec.cli}")
+
+
+def runner_for_role(
+    settings: Settings,
+    role: AgentRoleKind,
+    *,
+    quota_probe=None,
+) -> AgentRunner:
+    """Build the configured primary ``AgentRunner`` for ``triage``, ``prover``, or ``reviewer``."""
+    role_cfg = getattr(settings, role)
+    spec = RoleAgentSpec(
+        cli=role_cfg.cli,
+        model=role_cfg.model,
+        reasoning_level=role_cfg.reasoning_level,
+        effort=role_cfg.effort,
+    )
+    return runner_for_spec(settings, spec, role=role, quota_probe=quota_probe)
+
+
+def runner_for_lease(settings: Settings, lease: AccountLease) -> AgentRunner:
+    role_cfg = settings.reviewer if lease.provider == "agy" else settings.prover
+    spec = RoleAgentSpec(
+        cli=lease.provider,
+        model=lease.model or role_cfg.model,
+        reasoning_level=lease.reasoning_level or getattr(role_cfg, "reasoning_level", None),
+        effort=lease.effort if lease.effort is not None else getattr(role_cfg, "effort", None),
+    )
+    return runner_for_spec(settings, spec, role="reviewer" if lease.provider == "agy" else "prover")
 
 
 def build_quota_gate(ctx: AppContext) -> QuotaGate:
@@ -101,12 +179,13 @@ def build_worker_deps(ctx: AppContext, submitter: Submitter | None = None) -> Wo
     template = ensure_template(s.lean)
     readme = (mirror_dir() / "README.md").read_text(encoding="utf-8")
     pool = build_account_pool(ctx)
+    rev_probe = GeminiQuotaProbe() if s.reviewer.cli == "agy" else None
     return WorkerDeps(
         engine=ctx.engine,
         settings_fn=load_settings,
         redis_state=ctx.redis_state,
-        prover=ZCodeRunner(s.prover),
-        reviewer=AgyRunner(s.reviewer, templates_dir() / "review.schema.json", quota_probe=GeminiQuotaProbe()),
+        prover=runner_for_role(s, "prover"),
+        reviewer=runner_for_role(s, "reviewer", quota_probe=rev_probe),
         quota=build_quota_gate(ctx),
         account_pool=pool,
         runner_factory=lambda lease: runner_for_lease(load_settings(), lease),

@@ -236,17 +236,14 @@ class ReworkService:
 
 
 def build_service(ctx, spawner) -> ReworkService:
-    from tlmc.agents.zcode import ZCodeRunner
     from tlmc.paths import var_dir
-    from tlmc.wiring import build_account_pool
+    from tlmc.wiring import build_account_pool, runner_for_role
 
     settings = load_settings()
     summarizers: list[Summarizer] = []
     try:
-        triage_cfg = settings.triage
-        if triage_cfg.cli == "zcode":
-            runner = ZCodeRunner(model=triage_cfg.model, reasoning_level=triage_cfg.reasoning_level)
-            summarizers.append(AgentSummarizer(runner, settings, workdir_base=var_dir() / "tmp"))
+        runner = runner_for_role(settings, "triage")
+        summarizers.append(AgentSummarizer(runner, settings, workdir_base=var_dir() / "tmp"))
     except Exception as exc:  # noqa: BLE001 - fall back to heuristic only
         log.warning("could not initialize AI summarizer, using heuristic only: %s", exc)
     summarizers.append(HeuristicSummarizer())

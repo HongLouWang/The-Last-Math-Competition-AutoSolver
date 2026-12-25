@@ -49,6 +49,14 @@ QUOTA_RETRY = timedelta(minutes=15)
 RATE_RETRY = timedelta(minutes=10)
 
 
+def _single_quota_provider(cli: str) -> str:
+    if cli == "zcode":
+        return "glm"
+    if cli == "agy":
+        return "gemini"
+    return cli
+
+
 class Submitter(Protocol):
     def submit(self, task_id: uuid.UUID) -> S: ...
 
@@ -266,7 +274,7 @@ class Worker:
                 t.prover_provider = lease.provider
                 t.prover_model = lease.model or settings.prover.model
             runner = self.deps.runner_factory(lease) if self.deps.runner_factory else self.deps.prover
-        elif not self._gate("glm", S.PROVING):
+        elif not self._gate(_single_quota_provider(settings.prover.cli), S.PROVING):
             return
 
         fs_isolated = settings.isolation.filesystem_active("prover")
@@ -314,7 +322,7 @@ class Worker:
             with session_scope(self.deps.engine) as s:
                 t = s.get(Task, task.id)
                 t.prover_session_id = res.session_id
-                if (lease is None) or lease.provider == "zcode":
+                if res.agent == "zcode" or (lease is not None and lease.provider == "zcode"):
                     t.zcode_session_id = res.session_id
         if not res.ok:
             self._failure(res, S.PROVING, self._task())
@@ -356,7 +364,7 @@ class Worker:
 
         rev_isolation = build_isolation_spec(settings, "reviewer", lean_tpl=self.deps.lean_template)
         if not self._managed():
-            if not self._gate("gemini", S.REVIEWING):
+            if not self._gate(_single_quota_provider(settings.reviewer.cli), S.REVIEWING):
                 return
             sb = create_review_sandbox(self.deps.reviews_base, ws, str(task.id), task.round,
                                        self.deps.lean_template, prior, settings=settings)
@@ -437,7 +445,10 @@ class Worker:
                 if lease.provider == "agy":
                     r.gemini_conversation_id = res.session_id
             else:
-                r.gemini_conversation_id = res.session_id
+                r.reviewer_provider = res.agent
+                r.reviewer_model = settings.reviewer.model
+                if res.agent == "agy":
+                    r.gemini_conversation_id = res.session_id
         if verdict.accepted:
             with session_scope(self.deps.engine) as s:
                 r = self._round(s, task)

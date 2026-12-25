@@ -83,20 +83,34 @@ def classify_zcode(res: CmdResult, failures: list[dict]) -> tuple[FailureKind | 
 class ZCodeRunner:
     name = "zcode"
 
-    def __init__(self, cfg: ProverCfg, runner: Runner = run_cmd, db_path: Path = ZCODE_DB,
-                 log_dir: Path = ZCODE_LOG_DIR, reasoning_level: str | None = None):
-        self.cfg = cfg
+    def __init__(
+        self,
+        cfg: ProverCfg | None = None,
+        runner: Runner = run_cmd,
+        db_path: Path = ZCODE_DB,
+        log_dir: Path = ZCODE_LOG_DIR,
+        reasoning_level: str | None = None,
+        *,
+        model: str | None = None,
+        session_db_per_task: bool = False,
+    ):
+        self.cfg = cfg or ProverCfg(
+            cli="zcode",
+            model=model or "GLM-5.4",
+            reasoning_level=reasoning_level or "max",
+            session_db_per_task=session_db_per_task,
+        )
         self._run = runner
         self._db = db_path
         self._log_dir = log_dir
-        self._level = reasoning_level or cfg.reasoning_level
+        self._level = reasoning_level or self.cfg.reasoning_level
 
     def db_for(self, cwd: Path) -> Path:
         return cwd / ".tlmc" / "zcode-db.sqlite" if self.cfg.session_db_per_task else self._db
 
     def build_command(self, req: AgentRequest) -> list[str]:
         args = ["zcode", "-p", req.prompt, "--cwd", str(req.cwd), "--mode", "yolo", "--json"]
-        if req.resume_session:
+        if req.resume_session and req.role != "reviewer":
             args += ["--resume", req.resume_session]
         return args
 

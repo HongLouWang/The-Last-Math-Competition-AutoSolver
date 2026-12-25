@@ -8,11 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-ProviderId = Literal["zcode", "agy", "codex", "github"]
+ProviderId = Literal["zcode", "agy", "codex", "opencode", "mcode", "claudecode", "github"]
 AccountRole = Literal["triage", "prover", "reviewer", "sync", "submit"]
 AccountStatus = Literal["active", "cooldown", "needs_reauth", "disabled"]
 
-ALL_PROVIDERS: tuple[ProviderId, ...] = ("zcode", "agy", "codex", "github")
+AGENT_PROVIDERS: tuple[ProviderId, ...] = ("zcode", "agy", "codex", "opencode", "mcode", "claudecode")
+ALL_PROVIDERS: tuple[ProviderId, ...] = (*AGENT_PROVIDERS, "github")
 ALL_ROLES: tuple[AccountRole, ...] = ("triage", "prover", "reviewer", "sync", "submit")
 
 

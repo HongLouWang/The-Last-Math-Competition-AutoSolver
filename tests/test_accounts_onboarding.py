@@ -41,3 +41,25 @@ def test_discover_ambient_entries_reads_zcode_agy_codex_and_github(tmp_path: Pat
     assert by_prov["codex"].subject == "acc_1"
     assert by_prov["github"].roles == ["sync", "submit"]
     assert default_roles_for("github", has_fork=False) == ["sync"]
+
+
+def test_discover_ambient_entries_reads_opencode_mcode_and_claudecode(tmp_path: Path):
+    home = tmp_path / "root"
+    (home / ".local" / "share" / "opencode").mkdir(parents=True)
+    (home / ".local" / "share" / "opencode" / "auth.json").write_text(json.dumps({"openai": {"type": "api"}}), encoding="utf-8")
+
+    (home / ".minimax").mkdir(parents=True)
+    (home / ".minimax" / "auth.json").write_text(json.dumps({"email": "m@minimax.io"}), encoding="utf-8")
+
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"subscriptionType": "pro"}}), encoding="utf-8")
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "c@anthropic.com"}}), encoding="utf-8")
+
+    sk = tmp_path / "missing-sk.json"
+    entries = discover_ambient_entries(home, sk, "HongLouWang", "HongLouWang/The-Last-Math-Competition", prefix="amb")
+    by_prov = {e.provider: e for e in entries}
+    assert set(by_prov) == {"opencode", "mcode", "claudecode"}
+    assert by_prov["opencode"].roles == ["triage", "prover", "reviewer"]
+    assert by_prov["mcode"].roles == ["triage", "prover", "reviewer"]
+    assert by_prov["claudecode"].subject == "c@anthropic.com"
+    assert by_prov["claudecode"].roles == ["triage", "prover", "reviewer"]

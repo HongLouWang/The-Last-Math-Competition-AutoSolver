@@ -108,7 +108,10 @@ class Resumer:
                         ok = d.account_pool.available_slots("prover", settings.prover.chain()) > 0
                         reason, resume_after, prov_label = "no prover slots", None, "prover_pool"
                 else:
-                    prov_label = "gemini" if is_review else "glm"
+                    from tlmc.wiring import single_account_quota_provider
+
+                    cfg_cli = settings.reviewer.cli if is_review else (t.prover_provider or settings.prover.cli)
+                    prov_label = single_account_quota_provider(cfg_cli)
                     role = "reviewer" if is_review else "prover"
                     st = d.quota.check(prov_label, role=role)
                     ok, reason, resume_after = st.ok, st.reason, st.resume_after

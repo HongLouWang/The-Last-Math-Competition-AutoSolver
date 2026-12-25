@@ -136,3 +136,25 @@ def test_cli_init_accepts_custom_pg_and_redis_urls(tmp_path: Path, monkeypatch: 
     sec = load_secrets(tmp_path / "SK" / "sk.json")
     assert sec.pg_url.get_secret_value() == "postgresql://custom:pw@db.example:5435/tlmc"
     assert sec.redis_url.get_secret_value() == "redis://:pw@redis.example:6385/2"
+
+
+def test_doctor_accepts_claude_binary_for_claudecode_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    init_workspace(tmp_path, github_id="alice")
+    cfg_path = tmp_path / "config.json"
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    data["triage"]["cli"] = "opencode"
+    data["prover"]["cli"] = "mcode"
+    data["reviewer"]["cli"] = "claudecode"
+    cfg_path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
+
+    present = {"git", "zstd", "opencode", "mcode", "claude"}
+    rows = run_doctor(
+        offline=True,
+        which_fn=lambda name: f"/usr/bin/{name}" if name in present else None,
+        run_fn=_ok_cmd,
+        pg_probe=lambda url: CheckRow("postgres", "OK", "connected"),
+        redis_probe=lambda url: CheckRow("redis", "OK", "PING ok"),
+    )
+    by_name = {r.name: r for r in rows}
+    assert by_name["agent_clis"].status == "OK"

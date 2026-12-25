@@ -88,12 +88,16 @@ class Scheduler:
             triage_ok = triage_slots > 0
             prover_reason = "no healthy prover account slots"
         else:
-            prover_st = d.quota.check("glm", role="prover")
-            triage_st = d.quota.check("glm", role="triage") if settings.triage.enabled else None
+            from tlmc.wiring import single_account_quota_provider
+
+            prover_qprov = single_account_quota_provider(settings.prover.cli)
+            triage_qprov = single_account_quota_provider(settings.triage.cli)
+            prover_st = d.quota.check(prover_qprov, role="prover")
+            triage_st = d.quota.check(triage_qprov, role="triage") if settings.triage.enabled else None
             prover_ok = prover_st.ok
             triage_ok = bool(triage_st and triage_st.ok)
             prover_slots = settings.max_parallel
-            prover_reason = f"glm quota: {prover_st.reason}"
+            prover_reason = f"{prover_qprov} quota: {prover_st.reason}"
 
         if not prover_ok and not triage_ok:
             return self._skip(rep, prover_reason)
