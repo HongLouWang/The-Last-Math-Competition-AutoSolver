@@ -25,7 +25,7 @@
 7. ZCode writes Lean 4 + LaTeX; Gemini reviews; any compile, format, or semantic problem
    sends the task back to ZCode.
 8. All code, comments, commits, and PRs are in English.
-9. On a passing review, push to the fork `HongLouWang/The-Last-Math-Competition` and open a
+9. On a passing review, push to the fork `<your-github-id>/The-Last-Math-Competition` and open a
    PR against `RSI-Labs/The-Last-Math-Competition`.
 10. An independent service tracks every PR; merge/close hooks exist but are empty for now.
 
@@ -49,7 +49,7 @@
 | Language | Python 3.12 package `tlmc`; SQLAlchemy + Alembic; Typer CLI. |
 | Process manager | `supervisord` inside the container, started from `entrypoint.sh`. |
 | Agent integration | Headless CLI subprocesses (approach A) behind an `AgentRunner` interface, so it can later be swapped for `zcode app-server` / `agy acp`. |
-| GitHub identity | `HongLouWang`; fine-grained token from `SK/sk.json`; `gh` installed in the image. |
+| GitHub identity | `<your-github-id>`; fine-grained token from `SK/sk.json`; `gh` installed in the image. |
 | Lean / TeX | `elan` + TeX Live (scheme-medium + latexmk + common math packages) baked into the image; shared pinned Mathlib template. |
 
 ## 3. Architecture
@@ -68,7 +68,7 @@ flowchart LR
   S & W & R & P & A --> PG[(PostgreSQL schema tlmc)]
   S & W & R --> RD[(Redis tlmc:*)]
   S -->|git fetch, gh pr list| UP[RSI-Labs upstream]
-  W -->|push branch, gh pr create| FK[HongLouWang fork -> PR to RSI-Labs]
+  W -->|push branch, gh pr create| FK["Fork -> PR to RSI-Labs"]
 ```
 
 Processes communicate **only** through PostgreSQL (durable state) and Redis (pause flags,
@@ -187,7 +187,7 @@ stateDiagram-v2
    → map PRs to problem IDs via `solutions/<id>/` paths (title regex as fallback) →
    `foreign_open_prs` (our own PRs excluded).
 5. All upserts in one transaction; write a `sync_runs` row.
-6. `gh repo sync HongLouWang/The-Last-Math-Competition` to keep the fork's `main` current.
+6. `gh repo sync <your-github-id>/The-Last-Math-Competition` to keep the fork's `main` current.
 7. Problems that became solved upstream while a local task is running cause that task to
    be aborted at the next checkpoint.
 
@@ -296,10 +296,10 @@ Any failure sends the task back to `PROVING` (round + 1) with the log excerpt.
 2. Enforce `submit.max_prs_per_hour` (default 6); wait if exceeded.
 3. In `var/mirror`: branch `submission-<id>` from `upstream/main`.
 4. Copy `submission/` (excluding `.lake/`, `result.json`) to
-   `solutions/<id>/HongLouWang_submission_<UTC yyyymmddHHMMSS>/`.
+   `solutions/<id>/<your-github-id>_submission_<UTC yyyymmddHHMMSS>/`.
 5. Commit (English): `Add submission for conjecture <id> (<proof|disproof>)`.
 6. Push to `origin` (fork); `gh pr create --repo RSI-Labs/The-Last-Math-Competition
-   --head HongLouWang:submission-<id> --base main` with the English body from
+   --head <your-github-id>:submission-<id> --base main` with the English body from
    `templates/pr_body.md` (verdict, main theorem, build instructions, axioms output,
    disclosure that it was written by GLM-5.4 via ZCode and reviewed by Gemini Carbon).
 7. Insert `submissions` row; problem → `submitted`; task → `SUBMITTED`.
@@ -400,8 +400,8 @@ Each file gets an `artifacts` row with sha256. Transcripts are parsed into `agen
   "max_parallel": 8,
   "adaptive_concurrency": true,
   "pause": "none",
-  "github_id": "HongLouWang",
-  "fork_repo": "HongLouWang/The-Last-Math-Competition",
+  "github_id": "your-github-id",
+  "fork_repo": "your-github-id/The-Last-Math-Competition",
   "upstream_repo": "RSI-Labs/The-Last-Math-Competition",
   "triage": { "enabled": true, "batch_size": 50 },
   "prover": { "cli": "zcode", "model": "GLM-5.4", "reasoning": "max", "timeout_hours": 48 },

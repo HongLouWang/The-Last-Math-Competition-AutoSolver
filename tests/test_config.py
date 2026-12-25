@@ -90,9 +90,9 @@ def test_zai_api_key_is_an_alias_of_zai_oauth_token(tmp_path: Path):
     assert "pw" not in repr(sec)
 
 
-def test_legacy_personal_layout_is_not_special_cased(tmp_path: Path):
+def test_nested_host_url_mapping_is_rejected_without_pg_url(tmp_path: Path):
     p = tmp_path / "sk.json"
-    p.write_text(json.dumps({"rsi_the_last_math_competition_postgres": {"host_url": "postgresql://u:pw@h/db"}}))
+    p.write_text(json.dumps({"custom_postgres": {"host_url": "postgresql://u:pw@h/db"}}))
     with pytest.raises(ValidationError):
         load_secrets(p)
 

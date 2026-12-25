@@ -60,7 +60,7 @@ def test_parse_reset_time_is_utc_plus_8():
 def test_scan_zcode_failures_and_block():
     since = datetime(2026, 12, 17, 0, 0, tzinfo=UTC)
     allf = scan_zcode_failures(FIX / "zcode_log", since)
-    assert [e["sessionId"] for e in allf] == ["sess_b8b384a7", "sess_other"]
+    assert [e["sessionId"] for e in allf] == ["sess_00000001", "sess_other"]
     assert len(scan_zcode_failures(FIX / "zcode_log", since, session_id="sess_other")) == 1
     now = datetime(2026, 12, 18, 0, 0, tzinfo=UTC)
     assert latest_quota_block(FIX / "zcode_log", now) == datetime(2026, 12, 18, 11, 31, 20, tzinfo=UTC)

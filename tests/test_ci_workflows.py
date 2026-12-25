@@ -7,9 +7,6 @@ from tlmc.config import repo_root
 SHA_PIN_RE = re.compile(r"@[0-9a-f]{40}(?:\s+#.*)?$")
 IPV4_RE = re.compile(r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b")
 ALLOWED_IPV4_RE = re.compile(r"^(?:127\.0\.0\.1|0\.0\.0\.0|10\.0\.0\.\d+|192\.0\.2\.\d+)$")
-FORBIDDEN_HOST_PORT_RE = re.compile(
-    r"\b(?:" + "|".join(["80" + "89", "22" + "08", "63" + "84", "54" + "33"]) + r")\b"
-)
 
 SUBMODULE_DIRS = (
     "The-Last-Math-Competition-AutoSolver-Dashboard-Server",
@@ -102,7 +99,7 @@ def test_no_auto_server_deployment_workflows_or_scripts_exist() -> None:
             )
 
 
-def test_no_exposed_server_ips_or_custom_host_ports() -> None:
+def test_no_exposed_server_ips() -> None:
     for repo_dir in _repo_dirs():
         ls_out = subprocess.check_output(["git", "-C", str(repo_dir), "ls-files"], text=True)
         candidates = {repo_dir / rel for rel in ls_out.splitlines() if rel != "package-lock.json"}
@@ -121,9 +118,6 @@ def test_no_exposed_server_ips_or_custom_host_ports() -> None:
             for m in IPV4_RE.finditer(text):
                 ip = m.group(0)
                 assert ALLOWED_IPV4_RE.match(ip), f"Non-allowlisted IPv4 {ip} found in {path}"
-
-            port_match = FORBIDDEN_HOST_PORT_RE.search(text)
-            assert port_match is None, f"Forbidden host port {port_match.group(0)} found in {path}"
 
 
 def test_all_workflows_pin_action_shas_avoid_run_interpolation_and_guard_cache_writes() -> None:

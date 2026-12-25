@@ -163,7 +163,7 @@ existing `0001` production databases and fresh test databases.
 | `last_refreshed_at` | `DateTime(tz)` | Yes | `None` | Last successful token refresh or validation timestamp. |
 | `last_quota_at` | `DateTime(tz)` | Yes | `None` | Last successful remote quota probe timestamp. |
 | `last_used_at` | `DateTime(tz)` | Yes | `None` | Last lease acquisition timestamp. |
-| `metadata_json` | `JsonB` | No | `{}` | Non-secret provider metadata (e.g. `{"github_id": "HongLouWang", "fork_repo": "HongLouWang/The-Last-Math-Competition"}`, `{"auth_mode": "chatgpt"}`, `{"has_zai_api_key": true}`). |
+| `metadata_json` | `JsonB` | No | `{}` | Non-secret provider metadata (e.g. `{"github_id": "your-github-id", "fork_repo": "your-github-id/The-Last-Math-Competition"}`, `{"auth_mode": "chatgpt"}`, `{"has_zai_api_key": true}`). |
 | `created_at` | `DateTime(tz)` | No | `now()` | Row creation timestamp. |
 | `updated_at` | `DateTime(tz)` | No | `now()` | Auto-updated timestamp. |
 
@@ -424,8 +424,8 @@ class ProviderAdapter(Protocol):
   ```json
   {
     "token": "github_pat_...",
-    "github_id": "HongLouWang",
-    "fork_repo": "HongLouWang/The-Last-Math-Competition"
+    "github_id": "your-github-id",
+    "fork_repo": "your-github-id/The-Last-Math-Competition"
   }
   ```
 - **Quota & expiration probe:**
