@@ -1,4 +1,4 @@
-"""ZCode (GLM Coding Plan) account adapter."""
+"""Z.ai / BigModel (`zai`) GLM Coding Plan & API Key account adapter."""
 
 from __future__ import annotations
 
@@ -9,14 +9,24 @@ from typing import Any
 
 import httpx
 
-from tlmc.accounts.models import AccountRecord, AuthRevokedError, ProviderId, RefreshOutcome
+from tlmc.accounts.models import AccountRecord, AuthRevokedError, ProviderId, RefreshOutcome, RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
+from tlmc.agents.spec import CodingAgentId
 from tlmc.quota.base import QuotaProbeError, QuotaReading
 from tlmc.quota.glm import QUOTA_PATH, latest_quota_block, parse_glm_quota
 
+ZAI_DEFAULT_API_BASE = {
+    "global": "https://api.z.ai/api/coding/paas/v4",
+    "cn": "https://open.bigmodel.cn/api/coding/paas/v4",
+}
+ZAI_DEFAULT_QUOTA_HOST = {
+    "global": "https://api.z.ai",
+    "cn": "https://open.bigmodel.cn",
+}
+
 
 class ZCodeAdapter:
-    provider: ProviderId = "zcode"
+    provider: ProviderId = "zai"
 
     def __init__(
         self,
@@ -25,7 +35,8 @@ class ZCodeAdapter:
         ambient_skills_dir: Path | None = None,
         client: httpx.Client | None = None,
     ):
-        self._url = glm_base_url.rstrip("/") + QUOTA_PATH
+        self._base_url = glm_base_url.rstrip("/")
+        self._url = self._base_url + QUOTA_PATH
         self._auth_mode = auth_header
         self._skills = ambient_skills_dir
         self._client = client or httpx.Client(timeout=20)
@@ -74,11 +85,64 @@ class ZCodeAdapter:
         out["provider_config_json"] = prov_obj
         return out
 
-    def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]:
+    def _raw_api_key(self, creds: dict[str, Any]) -> str:
+        return str(creds.get("api_key") or "").strip()
+
+    def _quota_key(self, creds: dict[str, Any]) -> str:
+        return str(creds.get("zai_api_key") or creds.get("api_key") or "").strip()
+
+    def compatible_coding_agents(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> frozenset[CodingAgentId]:
+        if self._raw_api_key(creds):
+            return frozenset({"zcode", "opencode", "mcode"})
+        if creds.get("credentials_json"):
+            return frozenset({"zcode"})
+        return frozenset()
+
+    def build_runtime_overlay(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeProviderOverlay | None:
+        api_key = self._raw_api_key(creds)
+        if not api_key:
+            return None
+        meta = metadata or {}
+        region = str(creds.get("region") or meta.get("region") or "global").strip().lower()
+        default_base = ZAI_DEFAULT_API_BASE.get(region, ZAI_DEFAULT_API_BASE["global"])
+        base_url = str(creds.get("base_url") or meta.get("base_url") or default_base).strip().rstrip("/")
+        return RuntimeProviderOverlay(
+            provider_id="tlmc-runtime",
+            protocol="openai_chat",
+            base_url=base_url,
+            api_key=api_key,
+        )
+
+    def build_env(
+        self,
+        home: Path | None,
+        creds: dict[str, Any],
+        base_env: dict[str, str],
+        coding_agent: CodingAgentId | None = None,
+    ) -> dict[str, str]:
         env = dict(base_env)
         if home is not None:
-            env["ZCODE_DATA_BASE_DIR"] = str(home)
-            env["ZCODE_HOME"] = str(home / ".zcode")
+            if coding_agent in (None, "zcode"):
+                env["ZCODE_DATA_BASE_DIR"] = str(home)
+                env["ZCODE_HOME"] = str(home / ".zcode")
+            elif coding_agent == "opencode":
+                env["HOME"] = str(home)
+                env["XDG_DATA_HOME"] = str(home / ".local" / "share")
+                env["XDG_CONFIG_HOME"] = str(home / ".config")
+                env["XDG_STATE_HOME"] = str(home / ".local" / "state")
+                env["OPENCODE_DATA_DIR"] = str(home / ".local" / "share" / "opencode")
+                env.setdefault("OPENCODE_PERMISSION", '{"*":"allow"}')
+            elif coding_agent == "mcode":
+                env["HOME"] = str(home)
+                env["MINIMAX_DATA_DIR"] = str(home / ".minimax")
         return env
 
     def infer_expiry(self, creds: dict[str, Any]) -> datetime | None:
@@ -88,10 +152,20 @@ class ZCodeAdapter:
         for k in creds.get("credentials_json") or {}:
             if k.startswith("project-key-location:"):
                 return k[-48:]
+        if self._raw_api_key(creds):
+            region = str(creds.get("region") or "global")
+            return f"zai-api-key ({region})"
         return None
 
     def _auth_value(self, token: str) -> str:
         return token if self._auth_mode == "raw" else f"Bearer {token}"
+
+    def _quota_url(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None) -> str:
+        meta = metadata or {}
+        region = str(creds.get("region") or meta.get("region") or "").strip().lower()
+        if region in ZAI_DEFAULT_QUOTA_HOST:
+            return ZAI_DEFAULT_QUOTA_HOST[region] + QUOTA_PATH
+        return self._url
 
     def refresh_if_needed(
         self,
@@ -102,10 +176,10 @@ class ZCodeAdapter:
         lead_s: int = 900,
         force: bool = False,
     ) -> RefreshOutcome:
-        api_key = (creds.get("zai_api_key") or "").strip()
+        api_key = self._quota_key(creds)
         if api_key and force:
             resp = self._client.get(
-                self._url,
+                self._quota_url(creds, account.metadata_json),
                 headers={"Authorization": self._auth_value(api_key), "Content-Type": "application/json"},
             )
             if resp.status_code in (401, 403):
@@ -113,26 +187,26 @@ class ZCodeAdapter:
         return RefreshOutcome(False, creds, None, self.infer_subject(creds))
 
     def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
-        api_key = (creds.get("zai_api_key") or "").strip()
+        api_key = self._quota_key(creds)
         log_dir = (home / ".zcode" / "cli" / "log") if home is not None else Path.home() / ".zcode" / "cli" / "log"
         if api_key:
             try:
                 resp = self._client.get(
-                    self._url,
+                    self._quota_url(creds, account.metadata_json),
                     headers={"Authorization": self._auth_value(api_key), "Content-Type": "application/json"},
                 )
                 if resp.status_code in (401, 403):
                     raise AuthRevokedError(f"Z.ai quota token rejected with HTTP {resp.status_code}")
                 resp.raise_for_status()
-                return parse_glm_quota(resp.json())
+                return [QuotaReading("zai", r.window, r.remaining, r.reset_at) for r in parse_glm_quota(resp.json())]
             except AuthRevokedError:
                 raise
             except (httpx.HTTPError, ValueError, KeyError, QuotaProbeError) as exc:
                 blocked = latest_quota_block(log_dir, datetime.now(UTC))
                 if blocked:
-                    return [QuotaReading("zcode", "5h", 0.0, blocked), QuotaReading("zcode", "weekly", 0.0, blocked)]
-                raise QuotaProbeError(f"ZCode/GLM quota unavailable: {type(exc).__name__}") from exc
+                    return [QuotaReading("zai", "5h", 0.0, blocked), QuotaReading("zai", "weekly", 0.0, blocked)]
+                raise QuotaProbeError(f"Z.ai/GLM quota unavailable: {type(exc).__name__}") from exc
         blocked = latest_quota_block(log_dir, datetime.now(UTC))
         if blocked:
-            return [QuotaReading("zcode", "5h", 0.0, blocked), QuotaReading("zcode", "weekly", 0.0, blocked)]
-        return [QuotaReading("zcode", "5h", 1.0, None), QuotaReading("zcode", "weekly", 1.0, None)]
+            return [QuotaReading("zai", "5h", 0.0, blocked), QuotaReading("zai", "weekly", 0.0, blocked)]
+        return [QuotaReading("zai", "5h", 1.0, None), QuotaReading("zai", "weekly", 1.0, None)]

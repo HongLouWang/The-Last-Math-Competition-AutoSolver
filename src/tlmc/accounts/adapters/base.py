@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from tlmc.accounts.models import AccountRecord, ProviderId, RefreshOutcome
+from tlmc.accounts.models import AccountRecord, ProviderId, RefreshOutcome, RuntimeProviderOverlay
+from tlmc.agents.spec import CodingAgentId
 from tlmc.quota.base import QuotaReading
 
 
@@ -43,6 +44,16 @@ class ProviderAdapter(Protocol):
     def materialize(self, home: Path, creds: dict[str, Any]) -> dict[str, Path]: ...
     def extract_from_sandbox(self, home: Path, prior_creds: dict[str, Any]) -> dict[str, Any] | None: ...
     def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]: ...
+    def compatible_coding_agents(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> frozenset[CodingAgentId]: ...
+    def build_runtime_overlay(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeProviderOverlay | None: ...
     def infer_expiry(self, creds: dict[str, Any]) -> datetime | None: ...
     def infer_subject(self, creds: dict[str, Any]) -> str | None: ...
     def refresh_if_needed(

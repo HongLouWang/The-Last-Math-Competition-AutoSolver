@@ -41,6 +41,12 @@ class GitHubAdapter:
     def extract_from_sandbox(self, home: Path, prior_creds: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
+    def compatible_coding_agents(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None):
+        return frozenset()
+
+    def build_runtime_overlay(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None):
+        return None
+
     def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]:
         env = dict(base_env)
         if creds.get("token"):

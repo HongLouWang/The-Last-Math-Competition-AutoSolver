@@ -1,4 +1,4 @@
-"""Codex CLI (ChatGPT OAuth and OpenAI API Key) account adapter."""
+"""Codex CLI (`codex_sub`) ChatGPT OAuth subscription-only account adapter."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ from typing import Any
 import httpx
 
 from tlmc.accounts.adapters.base import jwt_exp_utc, parse_iso_utc
-from tlmc.accounts.models import AccountRecord, AuthRevokedError, ProviderId, RefreshOutcome
+from tlmc.accounts.models import AccountRecord, AuthRevokedError, ProviderId, RefreshOutcome, RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
+from tlmc.agents.spec import STRIPPED_SUBSCRIPTION_ENV_KEYS, CodingAgentId
 from tlmc.quota.base import QuotaProbeError, QuotaReading
 
 DEFAULT_OPENAI_ISSUER = "https://auth.openai.com"
@@ -19,7 +20,7 @@ DEFAULT_CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
 
 class CodexAdapter:
-    provider: ProviderId = "codex"
+    provider: ProviderId = "codex_sub"
 
     def __init__(
         self,
@@ -34,7 +35,7 @@ class CodexAdapter:
 
     def materialize(self, home: Path, creds: dict[str, Any]) -> dict[str, Path]:
         files = self.watched_files(home)
-        atomic_write_0600(files["auth.json"], json.dumps(creds["auth_json"], indent=2) + "\n")
+        atomic_write_0600(files["auth.json"], json.dumps(creds.get("auth_json") or {}, indent=2) + "\n")
         (home / ".codex" / "sessions").mkdir(parents=True, exist_ok=True)
         (home / ".codex" / "log").mkdir(parents=True, exist_ok=True)
         return files
@@ -49,18 +50,37 @@ class CodexAdapter:
             return None
         return {**prior_creds, "auth_json": auth_obj}
 
+    def compatible_coding_agents(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> frozenset[CodingAgentId]:
+        auth = creds.get("auth_json") or {}
+        if not isinstance(auth, dict) or auth.get("auth_mode") in ("apikey", "api_key"):
+            return frozenset()
+        tokens = auth.get("tokens") or {}
+        if isinstance(tokens, dict) and (tokens.get("access_token") or tokens.get("refresh_token")):
+            return frozenset({"codex"})
+        return frozenset()
+
+    def build_runtime_overlay(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeProviderOverlay | None:
+        return None
+
     def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]:
         env = dict(base_env)
+        for key in STRIPPED_SUBSCRIPTION_ENV_KEYS:
+            env.pop(key, None)
         if home is not None:
             env["CODEX_HOME"] = str(home / ".codex")
-        auth = creds.get("auth_json") or {}
-        if auth.get("auth_mode") == "apikey" and auth.get("OPENAI_API_KEY"):
-            env["OPENAI_API_KEY"] = str(auth["OPENAI_API_KEY"])
         return env
 
     def infer_expiry(self, creds: dict[str, Any]) -> datetime | None:
         auth = creds.get("auth_json") or {}
-        if auth.get("auth_mode") == "apikey":
+        if auth.get("auth_mode") in ("apikey", "api_key"):
             return None
         tokens = auth.get("tokens") or {}
         exp = jwt_exp_utc(tokens.get("access_token"))
@@ -71,8 +91,8 @@ class CodexAdapter:
 
     def infer_subject(self, creds: dict[str, Any]) -> str | None:
         auth = creds.get("auth_json") or {}
-        if auth.get("auth_mode") == "apikey":
-            return "openai-api-key"
+        if auth.get("auth_mode") in ("apikey", "api_key"):
+            return "openai-api-key-unsupported"
         tokens = auth.get("tokens") or {}
         return tokens.get("account_id") or tokens.get("login_owner_id")
 
@@ -86,8 +106,8 @@ class CodexAdapter:
         force: bool = False,
     ) -> RefreshOutcome:
         auth = json.loads(json.dumps(creds.get("auth_json") or {}))
-        if auth.get("auth_mode") == "apikey":
-            return RefreshOutcome(False, creds, None, self.infer_subject(creds))
+        if auth.get("auth_mode") in ("apikey", "api_key"):
+            raise AuthRevokedError("Codex API key mode is unsupported; re-login with ChatGPT OAuth subscription")
         tokens = auth.get("tokens") or {}
         rt = tokens.get("refresh_token")
         if not rt:
@@ -122,8 +142,8 @@ class CodexAdapter:
 
     def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
         auth = creds.get("auth_json") or {}
-        if auth.get("auth_mode") == "apikey":
-            return [QuotaReading("codex", "5h", 1.0, None), QuotaReading("codex", "weekly", 1.0, None)]
+        if auth.get("auth_mode") in ("apikey", "api_key"):
+            raise AuthRevokedError("Codex API key mode is unsupported; re-login with ChatGPT OAuth subscription")
         tokens = auth.get("tokens") or {}
         access = tokens.get("access_token")
         if not access:
@@ -152,7 +172,7 @@ class CodexAdapter:
                     reset_dt = now + timedelta(seconds=float(win["reset_after_seconds"]))
                 else:
                     reset_dt = None
-                out.append(QuotaReading("codex", win_name, rem, reset_dt))
+                out.append(QuotaReading("codex_sub", win_name, rem, reset_dt))
             if not out:
                 raise QuotaProbeError("Codex /wham/usage payload missing rate_limit windows")
             return out

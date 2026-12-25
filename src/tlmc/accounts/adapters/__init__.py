@@ -12,7 +12,11 @@ from tlmc.accounts.adapters.claudecode import ClaudeCodeAdapter
 from tlmc.accounts.adapters.codex import CodexAdapter
 from tlmc.accounts.adapters.github import GitHubAdapter
 from tlmc.accounts.adapters.mcode import MCodeAdapter
-from tlmc.accounts.adapters.opencode import OpenCodeAdapter
+from tlmc.accounts.adapters.open_api import (
+    AnthropicCompatAdapter,
+    GeminiApiAdapter,
+    OpenAICompatAdapter,
+)
 from tlmc.accounts.adapters.zcode import ZCodeAdapter
 from tlmc.accounts.models import ProviderId
 from tlmc.config import Settings
@@ -27,16 +31,18 @@ def build_default_adapters(
 ) -> dict[ProviderId, ProviderAdapter]:
     skills = ambient_zcode_skills if ambient_zcode_skills is not None else (Path.home() / ".zcode" / "skills")
     return {
-        "zcode": ZCodeAdapter(
+        "agy": AgyAdapter(runner=runner),
+        "claude_sub": ClaudeCodeAdapter(),
+        "codex_sub": CodexAdapter(client=client),
+        "zai": ZCodeAdapter(
             glm_base_url=settings.quota.glm_base_url,
             auth_header=settings.quota.glm_auth_header,
             ambient_skills_dir=skills,
             client=client,
         ),
-        "agy": AgyAdapter(runner=runner),
-        "codex": CodexAdapter(client=client),
-        "opencode": OpenCodeAdapter(),
-        "mcode": MCodeAdapter(),
-        "claudecode": ClaudeCodeAdapter(),
+        "minimax": MCodeAdapter(),
+        "openai_compat": OpenAICompatAdapter(),
+        "anthropic_compat": AnthropicCompatAdapter(),
+        "gemini_api": GeminiApiAdapter(),
         "github": GitHubAdapter(client=client),
     }

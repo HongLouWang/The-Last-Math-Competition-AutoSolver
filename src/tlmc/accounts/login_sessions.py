@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from tlmc.accounts.models import ProviderId
+from tlmc.agents.spec import normalize_legacy_account_provider
 
 SESSION_TTL_S = 600
 MAX_ACTIVE_SESSIONS = 3
@@ -59,7 +60,8 @@ def _extract_user_code(text: str, auth_url: str | None) -> str | None:
 
 
 def _looks_awaiting_input(provider: ProviderId, text: str) -> bool:
-    if provider in ("agy", "claudecode", "opencode"):
+    prov = normalize_legacy_account_provider(provider)
+    if prov in ("agy", "claude_sub"):
         return True
     tail = "\n".join(text.splitlines()[-6:]).lower()
     return any(tok in tail for tok in ("code:", "paste", "authorization code", "press enter"))
@@ -74,6 +76,7 @@ def build_headless_login_command(
     check_binary: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
     """Prepare isolated 0700 home and return ``(argv, env)`` for a headless login."""
+    prov = normalize_legacy_account_provider(provider)
     staging_home.mkdir(parents=True, exist_ok=True)
     os.chmod(staging_home, 0o700)
 
@@ -82,36 +85,29 @@ def build_headless_login_command(
     env["NO_COLOR"] = "1"
     env["TERM"] = "dumb"
 
-    if provider == "zcode":
+    if prov == "zai":
         env["ZCODE_DATA_BASE_DIR"] = str(staging_home)
         env["ZCODE_HOME"] = str(staging_home / ".zcode")
-        cmd = ["zcode", "login", "zai", "--no-browser", "--no-color"]
-    elif provider == "agy":
+        z_target = "bigmodel" if region == "cn" else "zai"
+        cmd = ["zcode", "login", z_target, "--no-browser", "--no-color"]
+    elif prov == "agy":
         env["HOME"] = str(staging_home)
         cmd = ["agy", "login", "--no-browser"]
-    elif provider == "codex":
+    elif prov == "codex_sub":
         env["CODEX_HOME"] = str(staging_home / ".codex")
         cmd = ["codex", "login", "--device-auth"]
-    elif provider == "mcode":
+    elif prov == "minimax":
         env["HOME"] = str(staging_home)
         env["MINIMAX_DATA_DIR"] = str(staging_home / ".minimax")
         cmd = ["mcode", "login", "--no-browser"]
         if region in ("cn", "global"):
             cmd.extend(["--region", region])
-    elif provider == "claudecode":
+    elif prov == "claude_sub":
         from tlmc.agents.claudecode import resolve_claude_binary
 
         env["HOME"] = str(staging_home)
         env["CLAUDE_CONFIG_DIR"] = str(staging_home / ".claude")
         cmd = [resolve_claude_binary(), "auth", "login"]
-    elif provider == "opencode":
-        env["HOME"] = str(staging_home)
-        env["XDG_DATA_HOME"] = str(staging_home / ".local" / "share")
-        env["XDG_CONFIG_HOME"] = str(staging_home / ".config")
-        env["OPENCODE_DATA_DIR"] = str(staging_home / ".local" / "share" / "opencode")
-        cmd = ["opencode", "auth", "login"]
-        if target and target.strip():
-            cmd.append(target.strip())
     else:
         raise ValueError(f"headless login is not supported for provider {provider}")
 
@@ -317,7 +313,7 @@ class LoginSessionManager:
             on_complete=on_complete,
             created_at=now,
             expires_at=now + self._ttl_s,
-            awaiting_input=(provider in ("agy", "claudecode", "opencode")),
+            awaiting_input=(normalize_legacy_account_provider(provider) in ("agy", "claude_sub")),
         )
         with self._lock:
             self._sessions[sid] = sess

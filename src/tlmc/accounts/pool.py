@@ -2,23 +2,37 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import Engine, func, select
 
 from tlmc.accounts.adapters.base import ProviderAdapter
 from tlmc.accounts.crypto import MasterKeyRing
 from tlmc.accounts.leases import AccountLeaseStore
-from tlmc.accounts.models import AGENT_PROVIDERS, AccountLease, AccountRecord, AccountRole, AuthRevokedError
+from tlmc.accounts.models import (
+    AGENT_PROVIDERS,
+    AccountLease,
+    AccountRecord,
+    AccountRole,
+    AuthRevokedError,
+    RuntimeProviderOverlay,
+)
 from tlmc.accounts.sandbox import SandboxManager
 from tlmc.accounts.selector import CandidateInput, rank_candidates
 from tlmc.agents.base import FailureKind
+from tlmc.agents.spec import (
+    LEGACY_CLI_TO_ACCOUNT_PROVIDER,
+    CodingAgentId,
+    ResolvedAgentSpec,
+    normalize_legacy_account_provider,
+)
 from tlmc.config import RoleAgentSpec, SelectionPolicy, Settings
 from tlmc.db.models import Account, AgentRun, QuotaSnapshot
 from tlmc.db.repo import add_event
@@ -32,16 +46,51 @@ log = logging.getLogger(__name__)
 
 def row_to_record(a: Account) -> AccountRecord:
     return AccountRecord(
-        id=a.id, name=a.name, provider=a.provider, subject=a.subject, roles=list(a.roles or []),
-        priority=a.priority, status=a.status, status_reason=a.status_reason, cooldown_until=a.cooldown_until,
-        consecutive_rate_limits=a.consecutive_rate_limits, max_concurrent=a.max_concurrent,
-        weekly_min=a.weekly_min, five_hour_min=a.five_hour_min, daily_token_limit=a.daily_token_limit,
-        weekly_token_limit=a.weekly_token_limit, daily_request_limit=a.daily_request_limit,
-        encrypted_credentials=a.encrypted_credentials, credentials_sha256=a.credentials_sha256,
-        credentials_version=a.credentials_version, token_expires_at=a.token_expires_at,
-        last_refreshed_at=a.last_refreshed_at, last_quota_at=a.last_quota_at, last_used_at=a.last_used_at,
-        metadata_json=dict(a.metadata_json or {}), created_at=a.created_at,
+        id=a.id,
+        name=a.name,
+        provider=normalize_legacy_account_provider(a.provider),  # type: ignore[arg-type]
+        subject=a.subject,
+        roles=list(a.roles or []),
+        priority=a.priority,
+        status=a.status,
+        status_reason=a.status_reason,
+        cooldown_until=a.cooldown_until,
+        consecutive_rate_limits=a.consecutive_rate_limits,
+        max_concurrent=a.max_concurrent,
+        weekly_min=a.weekly_min,
+        five_hour_min=a.five_hour_min,
+        daily_token_limit=a.daily_token_limit,
+        weekly_token_limit=a.weekly_token_limit,
+        daily_request_limit=a.daily_request_limit,
+        encrypted_credentials=a.encrypted_credentials,
+        credentials_sha256=a.credentials_sha256,
+        credentials_version=a.credentials_version,
+        token_expires_at=a.token_expires_at,
+        last_refreshed_at=a.last_refreshed_at,
+        last_quota_at=a.last_quota_at,
+        last_used_at=a.last_used_at,
+        metadata_json=dict(a.metadata_json or {}),
+        created_at=a.created_at,
     )
+
+
+def _normalize_spec(sp: ResolvedAgentSpec | RoleAgentSpec) -> ResolvedAgentSpec:
+    if isinstance(sp, ResolvedAgentSpec):
+        return sp
+    return sp.to_resolved()
+
+
+def _adapter_build_env(
+    adapter: ProviderAdapter,
+    home: Path | None,
+    creds: dict[str, Any],
+    base_env: dict[str, str],
+    coding_agent: CodingAgentId | None,
+) -> dict[str, str]:
+    sig = inspect.signature(adapter.build_env)
+    if "coding_agent" in sig.parameters:
+        return adapter.build_env(home, creds, base_env, coding_agent=coding_agent)  # type: ignore[call-arg]
+    return adapter.build_env(home, creds, base_env)
 
 
 class AccountPool:
@@ -100,6 +149,20 @@ class AccountPool:
                 seen.add(fork)
                 targets.append((fork, tok))
         return targets
+
+    def compatible_agents_for(self, acct: AccountRecord) -> list[str]:
+        """Compute which CodingAgents may lease `acct` based on its provider & encrypted credentials."""
+        adapter = self.adapters.get(acct.provider)
+        if adapter is None or self.keyring is None or acct.provider == "github":
+            return []
+        try:
+            creds = self.keyring.decrypt_json(acct.id, acct.provider, acct.encrypted_credentials)
+        except Exception:  # noqa: BLE001
+            return []
+        fn = getattr(adapter, "compatible_coding_agents", None)
+        if callable(fn):
+            return sorted(fn(creds, acct.metadata_json))
+        return []
 
     def _load_accounts(self, providers: list[str] | None = None) -> list[AccountRecord]:
         now = self._clock()
@@ -168,8 +231,13 @@ class AccountPool:
             if row is not None:
                 row.last_quota_at = now
             s.add_all(
-                QuotaSnapshot(account_id=acct.id, provider=r.provider, window=r.window,
-                              remaining_fraction=r.remaining, reset_at=r.reset_at)
+                QuotaSnapshot(
+                    account_id=acct.id,
+                    provider=r.provider,
+                    window=r.window,
+                    remaining_fraction=r.remaining,
+                    reset_at=r.reset_at,
+                )
                 for r in readings
             )
         return readings
@@ -229,25 +297,34 @@ class AccountPool:
             if row is not None:
                 row.status = "needs_reauth"
                 row.status_reason = reason[:500]
-                add_event(s, "account_needs_reauth", {"account": row.name, "provider": row.provider, "reason": reason[:500]})
+                add_event(
+                    s,
+                    "account_needs_reauth",
+                    {"account": row.name, "provider": row.provider, "reason": reason[:500]},
+                )
 
     def _build_inputs(self, accts: list[AccountRecord], now: datetime) -> list[CandidateInput]:
         out: list[CandidateInput] = []
         for a in accts:
             if a.status in ("disabled", "needs_reauth"):
-                out.append(CandidateInput(a, [], 0, (0, 0, 0)))
+                out.append(CandidateInput(a, [], 0, (0, 0, 0), compatible_agents=frozenset()))
                 continue
             leases_cnt = self.leases.active_count(a.id, now.timestamp())
             usage = self.leases.get_usage(a.id, now, hydrate_fn=lambda aid=a.id: self._hydrate_usage(aid, now))
             readings = self.get_quota_readings(a)
-            out.append(CandidateInput(a, readings, leases_cnt, usage))
+            compat = frozenset(self.compatible_agents_for(a)) if a.provider != "github" else None
+            out.append(CandidateInput(a, readings, leases_cnt, usage, compatible_agents=compat))
         return out
 
     def acquire_agent(
         self,
         role: Literal["triage", "prover", "reviewer"],
-        specs: list[RoleAgentSpec],
+        specs: Sequence[ResolvedAgentSpec | RoleAgentSpec],
         pinned_account_id: uuid.UUID | None = None,
+        pinned_coding_agent: CodingAgentId | None = None,
+        pinned_model: str | None = None,
+        pinned_thinking_effort: str | None = None,
+        pinned_profile: str | None = None,
         exclude_provider: str | None = None,
         policy: SelectionPolicy | None = None,
     ) -> tuple[AccountLease | None, str | None, datetime | None]:
@@ -256,6 +333,7 @@ class AccountPool:
         now = self._clock()
         eff_policy = policy or settings.accounts.selection_policy
         w_min, h_min = settings.quota.thresholds_for(role)
+        resolved_specs = [_normalize_spec(sp) for sp in specs]
         all_reasons: list[str] = []
         resumes: list[datetime] = []
 
@@ -263,17 +341,64 @@ class AccountPool:
             accts = [a for a in self._load_accounts() if a.id == pinned_account_id]
             if not accts:
                 return None, f"pinned account {pinned_account_id} not found", None
-            spec = next((sp for sp in specs if sp.cli == accts[0].provider), RoleAgentSpec(cli=accts[0].provider, model=""))
-            steps = [(spec, accts)]
+            acct0 = accts[0]
+            matched = next(
+                (
+                    sp
+                    for sp in resolved_specs
+                    if sp.account_provider == acct0.provider
+                    and (pinned_coding_agent is None or sp.coding_agent == pinned_coding_agent)
+                ),
+                None,
+            )
+            if matched is None:
+                fallback_cli: CodingAgentId = pinned_coding_agent or (
+                    "agy"
+                    if acct0.provider == "agy"
+                    else "codex"
+                    if acct0.provider == "codex_sub"
+                    else "claudecode"
+                    if acct0.provider == "claude_sub"
+                    else "mcode"
+                    if acct0.provider == "minimax"
+                    else "zcode"
+                )
+                matched = ResolvedAgentSpec(
+                    profile_name=pinned_profile,
+                    coding_agent=fallback_cli,
+                    account_provider=acct0.provider,  # type: ignore[arg-type]
+                    model=pinned_model or "",
+                    thinking_effort=pinned_thinking_effort,
+                )
+            elif pinned_model or pinned_coding_agent or pinned_profile or pinned_thinking_effort is not None:
+                matched = ResolvedAgentSpec(
+                    profile_name=pinned_profile or matched.profile_name,
+                    coding_agent=pinned_coding_agent or matched.coding_agent,
+                    account_provider=acct0.provider,  # type: ignore[arg-type]
+                    model=pinned_model or matched.model,
+                    thinking_effort=pinned_thinking_effort if pinned_thinking_effort is not None else matched.thinking_effort,
+                    disable_thinking_effort=matched.disable_thinking_effort,
+                    accounts=matched.accounts,
+                )
+            steps = [(matched, accts)]
         else:
-            steps = [(sp, self._load_accounts([sp.cli])) for sp in specs]
+            steps = [(sp, self._load_accounts([sp.account_provider])) for sp in resolved_specs]
 
         for spec, accts in steps:
             inputs = self._build_inputs(accts, now)
             ranked, reasons, resume_at = rank_candidates(
-                inputs, role=role, default_weekly_min=w_min, default_five_hour_min=h_min,
-                github_min=settings.accounts.github_min_remaining, policy=eff_policy, now=now,
-                pinned_account_id=pinned_account_id, exclude_provider=exclude_provider,
+                inputs,
+                role=role,
+                default_weekly_min=w_min,
+                default_five_hour_min=h_min,
+                github_min=settings.accounts.github_min_remaining,
+                policy=eff_policy,
+                now=now,
+                pinned_account_id=pinned_account_id,
+                exclude_provider=exclude_provider,
+                coding_agent=spec.coding_agent,
+                model=spec.model or None,
+                allowed_accounts=spec.accounts,
             )
             all_reasons.extend(reasons)
             if resume_at is not None:
@@ -284,19 +409,38 @@ class AccountPool:
                     continue
                 adapter = self.adapters[cand.account.provider]
                 try:
-                    home, creds, promoted = self.sandboxes.prepare(cand.account, adapter)
-                    acct_rec = self._persist_rotated_creds(cand.account.id, cand.account.provider, promoted) if promoted else cand.account
+                    home, creds, promoted = self.sandboxes.prepare(cand.account, adapter, coding_agent=spec.coding_agent)
+                    acct_rec = (
+                        self._persist_rotated_creds(cand.account.id, cand.account.provider, promoted)
+                        if promoted
+                        else cand.account
+                    )
                     with session_scope(self.engine) as s:
                         row = s.get(Account, acct_rec.id)
                         if row is not None:
                             row.last_used_at = now
-                    env_overrides = adapter.build_env(home, creds, os.environ.copy())
+                    env_overrides = _adapter_build_env(
+                        adapter, home, creds, os.environ.copy(), coding_agent=spec.coding_agent
+                    )
+                    overlay_fn = getattr(adapter, "build_runtime_overlay", None)
+                    overlay: RuntimeProviderOverlay | None = (
+                        overlay_fn(creds, acct_rec.metadata_json) if callable(overlay_fn) else None
+                    )
                     return (
                         AccountLease(
-                            lease_id=lid, account=acct_rec, provider=acct_rec.provider,
-                            model=spec.model or None, reasoning_level=spec.reasoning_level,
-                            effort=spec.effort, sandbox_home=home, env_overrides=env_overrides,
+                            lease_id=lid,
+                            account=acct_rec,
+                            provider=acct_rec.provider,
+                            coding_agent=spec.coding_agent,
+                            agent_profile=spec.profile_name,
+                            model=spec.model or None,
+                            reasoning_level=spec.thinking_effort,
+                            effort=spec.thinking_effort,
+                            thinking_effort=spec.thinking_effort,
+                            sandbox_home=home,
+                            env_overrides=env_overrides,
                             credentials=creds,
+                            runtime_overlay=overlay,
                         ),
                         None,
                         None,
@@ -315,8 +459,13 @@ class AccountPool:
         now = self._clock()
         inputs = self._build_inputs(self._load_accounts(["github"]), now)
         ranked, reasons, resume_at = rank_candidates(
-            inputs, role=role, default_weekly_min=0.0, default_five_hour_min=0.0,
-            github_min=settings.accounts.github_min_remaining, policy="most_headroom", now=now,
+            inputs,
+            role=role,
+            default_weekly_min=0.0,
+            default_five_hour_min=0.0,
+            github_min=settings.accounts.github_min_remaining,
+            policy="most_headroom",
+            now=now,
         )
         for cand in ranked:
             lid = self.leases.try_acquire(cand.account.id, cand.account.max_concurrent, now.timestamp(), stale_s=300)
@@ -326,9 +475,15 @@ class AccountPool:
             env_overrides = self.adapters["github"].build_env(None, creds, os.environ.copy())
             return (
                 AccountLease(
-                    lease_id=lid, account=cand.account, provider="github", model=None,
-                    reasoning_level=None, effort=None, sandbox_home=None,
-                    env_overrides=env_overrides, credentials=creds,
+                    lease_id=lid,
+                    account=cand.account,
+                    provider="github",
+                    model=None,
+                    reasoning_level=None,
+                    effort=None,
+                    sandbox_home=None,
+                    env_overrides=env_overrides,
+                    credentials=creds,
                 ),
                 None,
                 None,
@@ -352,7 +507,11 @@ class AccountPool:
         now = self._clock()
         try:
             if self.sandboxes is not None and lease.provider != "github":
-                synced = self.sandboxes.sync_back(lease.account, self.adapters[lease.provider])
+                synced = self.sandboxes.sync_back(
+                    lease.account,
+                    self.adapters[lease.provider],
+                    coding_agent=lease.coding_agent,
+                )
                 if synced is not None:
                     _, _, new_creds = synced
                     self._persist_rotated_creds(lease.account.id, lease.provider, new_creds)
@@ -382,42 +541,77 @@ class AccountPool:
                     row.status = "cooldown"
                     row.cooldown_until = until
                     row.status_reason = f"quota {failure_code or ''}".strip()
-                    s.add(QuotaSnapshot(
-                        account_id=lease.account.id,
-                        provider=lease.provider,
-                        window="5h",
-                        remaining_fraction=0.0,
-                        reset_at=until,
-                    ))
+                    s.add(
+                        QuotaSnapshot(
+                            account_id=lease.account.id,
+                            provider=lease.provider,
+                            window="5h",
+                            remaining_fraction=0.0,
+                            reset_at=until,
+                        )
+                    )
         finally:
             self.leases.release(lease.account.id, lease.lease_id)
 
     def available_slots(
         self,
         role: AccountRole,
-        specs: list[RoleAgentSpec] | None = None,
+        specs: Sequence[ResolvedAgentSpec | RoleAgentSpec] | None = None,
         exclude_provider: str | None = None,
     ) -> int:
         settings = self._settings_fn()
         now = self._clock()
-        providers = [sp.cli for sp in specs] if specs else None
-        inputs = self._build_inputs(self._load_accounts(providers), now)
         w_min, h_min = (
             settings.quota.thresholds_for(role)
             if role in ("triage", "prover", "reviewer")
             else (0.0, 0.0)
         )
-        ranked, _, _ = rank_candidates(
-            inputs, role=role, default_weekly_min=w_min, default_five_hour_min=h_min,
-            github_min=settings.accounts.github_min_remaining, policy=settings.accounts.selection_policy,
-            now=now, exclude_provider=exclude_provider,
-        )
-        return sum(max(0, c.account.max_concurrent - c.active_leases) for c in ranked)
+        if not specs:
+            providers = ["github"] if role in ("sync", "submit") else None
+            inputs = self._build_inputs(self._load_accounts(providers), now)
+            ranked, _, _ = rank_candidates(
+                inputs,
+                role=role,
+                default_weekly_min=w_min,
+                default_five_hour_min=h_min,
+                github_min=settings.accounts.github_min_remaining,
+                policy=settings.accounts.selection_policy,
+                now=now,
+                exclude_provider=exclude_provider,
+            )
+            return sum(max(0, c.account.max_concurrent - c.active_leases) for c in ranked)
+
+        seen_ids: set[uuid.UUID] = set()
+        total = 0
+        for raw_sp in specs:
+            sp = _normalize_spec(raw_sp)
+            inputs = self._build_inputs(self._load_accounts([sp.account_provider]), now)
+            ranked, _, _ = rank_candidates(
+                inputs,
+                role=role,
+                default_weekly_min=w_min,
+                default_five_hour_min=h_min,
+                github_min=settings.accounts.github_min_remaining,
+                policy=settings.accounts.selection_policy,
+                now=now,
+                exclude_provider=exclude_provider,
+                coding_agent=sp.coding_agent,
+                model=sp.model or None,
+                allowed_accounts=sp.accounts,
+            )
+            for c in ranked:
+                if c.account.id not in seen_ids:
+                    seen_ids.add(c.account.id)
+                    total += max(0, c.account.max_concurrent - c.active_leases)
+        return total
 
     def check_pinned(
         self,
         account_id: uuid.UUID,
         role: Literal["triage", "prover", "reviewer"],
+        *,
+        coding_agent: CodingAgentId | None = None,
+        model: str | None = None,
     ) -> tuple[bool, str | None, datetime | None]:
         settings = self._settings_fn()
         now = self._clock()
@@ -427,9 +621,16 @@ class AccountPool:
         inputs = self._build_inputs(accts, now)
         w_min, h_min = settings.quota.thresholds_for(role)
         ranked, reasons, resume_at = rank_candidates(
-            inputs, role=role, default_weekly_min=w_min, default_five_hour_min=h_min,
-            github_min=settings.accounts.github_min_remaining, policy=settings.accounts.selection_policy,
-            now=now, pinned_account_id=account_id,
+            inputs,
+            role=role,
+            default_weekly_min=w_min,
+            default_five_hour_min=h_min,
+            github_min=settings.accounts.github_min_remaining,
+            policy=settings.accounts.selection_policy,
+            now=now,
+            pinned_account_id=account_id,
+            coding_agent=coding_agent,
+            model=model,
         )
         if ranked:
             return True, None, None

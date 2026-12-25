@@ -1,4 +1,4 @@
-"""Six-layer account admission filter and three configurable selection policies."""
+"""Seven-layer account admission filter and three configurable selection policies."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ class CandidateInput:
     readings: list[QuotaReading] | None  # None => transient probe unknown -> allow with headroom 0.5
     active_leases: int
     usage: tuple[int, int, int]  # (daily_tokens, weekly_tokens, daily_requests)
+    compatible_agents: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -48,11 +49,15 @@ def rank_candidates(
     now: datetime,
     pinned_account_id=None,
     exclude_provider: str | None = None,
+    coding_agent: str | None = None,
+    model: str | None = None,
+    allowed_accounts: tuple[str, ...] | list[str] | None = None,
 ) -> tuple[list[RankedCandidate], list[str], datetime | None]:
-    """Filter through Layers 1-5 (and concurrency pre-check) and sort by `policy`."""
+    """Filter through Layers 1-7 (and concurrency pre-check) and sort by `policy`."""
     admitted: list[RankedCandidate] = []
     reasons: list[str] = []
     resumes: list[datetime] = []
+    allow_set = {a.strip() for a in (allowed_accounts or ()) if a and a.strip()}
 
     for cand in candidates:
         acct = cand.account
@@ -64,16 +69,27 @@ def rank_candidates(
         if acct.status in ("disabled", "needs_reauth"):
             reasons.append(f"{acct.name}: {acct.status}")
             continue
-        # Layer 2: Distinct-provider review independence
+        # Layer 2: Profile account allowlist, CodingAgent compatibility, and Account model allowlist
+        if allow_set and pinned_account_id is None and acct.name not in allow_set:
+            continue
+        if coding_agent is not None and cand.compatible_agents is not None and coding_agent not in cand.compatible_agents:
+            reasons.append(f"{acct.name}: credentials incompatible with coding_agent {coding_agent}")
+            continue
+        if model:
+            supported = acct.supported_models()
+            if supported and model not in supported:
+                reasons.append(f"{acct.name}: model {model} not in account allowlist")
+                continue
+        # Layer 3: Distinct-provider review independence
         if exclude_provider and acct.provider == exclude_provider:
             reasons.append(f"{acct.name}: excluded same provider {exclude_provider}")
             continue
-        # Layer 3: Per-account cooldown
+        # Layer 4: Per-account cooldown
         if acct.cooldown_until is not None and acct.cooldown_until > now:
             reasons.append(f"{acct.name}: cooldown until {acct.cooldown_until.isoformat()}")
             resumes.append(acct.cooldown_until)
             continue
-        # Layer 4: Local daily/weekly token & request caps
+        # Layer 5: Local daily/weekly token & request caps
         d_tok, w_tok, d_req = cand.usage
         local_headrooms: list[float] = []
         if acct.daily_token_limit is not None and acct.daily_token_limit > 0:
@@ -93,7 +109,7 @@ def rank_candidates(
                 reasons.append(f"{acct.name}: daily request cap {acct.daily_request_limit} reached")
                 resumes.append(_next_day_utc(now))
                 continue
-        # Layer 5: Remote quota floors
+        # Layer 6: Remote quota floors
         w_min = acct.weekly_min if acct.weekly_min is not None else default_weekly_min
         h_min = acct.five_hour_min if acct.five_hour_min is not None else default_five_hour_min
         gh_min = acct.five_hour_min if acct.five_hour_min is not None else github_min
@@ -124,7 +140,7 @@ def rank_candidates(
 
         if local_headrooms:
             headroom = min(headroom, *local_headrooms)
-        # Pre-filter active concurrency before Lua acquire
+        # Layer 7: Pre-filter active concurrency before Lua acquire
         if cand.active_leases >= acct.max_concurrent:
             reasons.append(f"{acct.name}: at max_concurrent ({acct.max_concurrent})")
             continue

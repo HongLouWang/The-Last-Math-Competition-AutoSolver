@@ -1,4 +1,4 @@
-"""MiniMax Code (`mcode`) account adapter."""
+"""MiniMax (`minimax`) Coding Plan & API Key account adapter."""
 
 from __future__ import annotations
 
@@ -8,13 +8,19 @@ from pathlib import Path
 from typing import Any
 
 from tlmc.accounts.adapters.base import jwt_exp_utc, parse_iso_utc
-from tlmc.accounts.models import AccountRecord, ProviderId, RefreshOutcome
+from tlmc.accounts.models import AccountRecord, ProviderId, RefreshOutcome, RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
+from tlmc.agents.spec import CodingAgentId
 from tlmc.quota.base import QuotaReading
+
+MINIMAX_DEFAULT_API_BASE = {
+    "global": "https://api.minimax.io/anthropic",
+    "cn": "https://api.minimaxi.com/anthropic",
+}
 
 
 class MCodeAdapter:
-    provider: ProviderId = "mcode"
+    provider: ProviderId = "minimax"
 
     def watched_files(self, home: Path) -> dict[str, Path]:
         base = home / ".minimax"
@@ -63,13 +69,63 @@ class MCodeAdapter:
                 pass
         return out
 
-    def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]:
+    def _raw_api_key(self, creds: dict[str, Any]) -> str:
+        return str(creds.get("api_key") or "").strip()
+
+    def compatible_coding_agents(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> frozenset[CodingAgentId]:
+        if self._raw_api_key(creds):
+            return frozenset({"mcode", "zcode", "opencode"})
+        if creds.get("auth_json") or creds.get("credentials_json"):
+            return frozenset({"mcode"})
+        return frozenset()
+
+    def build_runtime_overlay(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeProviderOverlay | None:
+        api_key = self._raw_api_key(creds)
+        if not api_key:
+            return None
+        meta = metadata or {}
+        region = str(creds.get("region") or meta.get("region") or "global").strip().lower()
+        default_base = MINIMAX_DEFAULT_API_BASE.get(region, MINIMAX_DEFAULT_API_BASE["global"])
+        base_url = str(creds.get("base_url") or meta.get("base_url") or default_base).strip().rstrip("/")
+        return RuntimeProviderOverlay(
+            provider_id="tlmc-runtime",
+            protocol="anthropic_messages",
+            base_url=base_url,
+            api_key=api_key,
+        )
+
+    def build_env(
+        self,
+        home: Path | None,
+        creds: dict[str, Any],
+        base_env: dict[str, str],
+        coding_agent: CodingAgentId | None = None,
+    ) -> dict[str, str]:
         env = dict(base_env)
         if home is not None:
-            env["HOME"] = str(home)
-            env["MINIMAX_DATA_DIR"] = str(home / ".minimax")
-        if creds.get("api_key"):
-            key = str(creds["api_key"])
+            if coding_agent in (None, "mcode"):
+                env["HOME"] = str(home)
+                env["MINIMAX_DATA_DIR"] = str(home / ".minimax")
+            elif coding_agent == "zcode":
+                env["ZCODE_DATA_BASE_DIR"] = str(home)
+                env["ZCODE_HOME"] = str(home / ".zcode")
+            elif coding_agent == "opencode":
+                env["HOME"] = str(home)
+                env["XDG_DATA_HOME"] = str(home / ".local" / "share")
+                env["XDG_CONFIG_HOME"] = str(home / ".config")
+                env["XDG_STATE_HOME"] = str(home / ".local" / "state")
+                env["OPENCODE_DATA_DIR"] = str(home / ".local" / "share" / "opencode")
+                env.setdefault("OPENCODE_PERMISSION", '{"*":"allow"}')
+        if coding_agent in (None, "mcode") and self._raw_api_key(creds):
+            key = self._raw_api_key(creds)
             env["MCODE_PROVIDER_API_KEY"] = key
             env["MINIMAX_API_KEY"] = key
         return env
@@ -102,8 +158,9 @@ class MCodeAdapter:
             for key in ("email", "user_id", "userId", "account_id", "accountId", "region"):
                 if obj.get(key):
                     return str(obj[key])
-        if creds.get("api_key"):
-            return "mcode-api-key"
+        if self._raw_api_key(creds):
+            region = str(creds.get("region") or "global")
+            return f"minimax-api-key ({region})"
         return None
 
     def refresh_if_needed(
@@ -118,4 +175,4 @@ class MCodeAdapter:
         return RefreshOutcome(False, creds, self.infer_expiry(creds), self.infer_subject(creds))
 
     def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
-        return [QuotaReading("mcode", "5h", 1.0, None), QuotaReading("mcode", "weekly", 1.0, None)]
+        return [QuotaReading("minimax", "5h", 1.0, None), QuotaReading("minimax", "weekly", 1.0, None)]

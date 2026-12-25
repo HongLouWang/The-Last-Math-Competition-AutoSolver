@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from tlmc.accounts.adapters.base import parse_iso_utc
-from tlmc.accounts.models import AccountRecord, AuthRevokedError, ProviderId, RefreshOutcome
+from tlmc.accounts.models import AccountRecord, AuthRevokedError, ProviderId, RefreshOutcome, RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
+from tlmc.agents.spec import STRIPPED_SUBSCRIPTION_ENV_KEYS, CodingAgentId
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError, QuotaReading
 from tlmc.quota.gemini import parse_agy_usage
@@ -53,8 +54,27 @@ class AgyAdapter:
             return None
         return {**prior_creds, "oauth_unified": oauth_obj}
 
+    def compatible_coding_agents(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> frozenset[CodingAgentId]:
+        oauth = creds.get("oauth_unified")
+        if isinstance(oauth, dict) and oauth.get("token"):
+            return frozenset({"agy"})
+        return frozenset()
+
+    def build_runtime_overlay(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeProviderOverlay | None:
+        return None
+
     def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]:
         env = dict(base_env)
+        for key in STRIPPED_SUBSCRIPTION_ENV_KEYS:
+            env.pop(key, None)
         if home is not None:
             env["HOME"] = str(home)
             env["TLMC_AGY_HOME"] = str(home / ".gemini")

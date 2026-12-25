@@ -1,4 +1,4 @@
-"""Claude Code CLI (`claudecode`) account adapter."""
+"""Claude Code CLI (`claude_sub`) subscription-only account adapter."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from tlmc.accounts.adapters.base import jwt_exp_utc, parse_iso_utc
-from tlmc.accounts.models import AccountRecord, ProviderId, RefreshOutcome
+from tlmc.accounts.models import AccountRecord, ProviderId, RefreshOutcome, RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
+from tlmc.agents.spec import STRIPPED_SUBSCRIPTION_ENV_KEYS, CodingAgentId
 from tlmc.quota.base import QuotaReading
 
 
 class ClaudeCodeAdapter:
-    provider: ProviderId = "claudecode"
+    provider: ProviderId = "claude_sub"
 
     def watched_files(self, home: Path) -> dict[str, Path]:
         return {"credentials.json": home / ".claude" / ".credentials.json"}
@@ -52,15 +53,34 @@ class ClaudeCodeAdapter:
                     pass
         return out
 
+    def compatible_coding_agents(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> frozenset[CodingAgentId]:
+        if creds.get("oauth_token"):
+            return frozenset({"claudecode"})
+        cred_obj = creds.get("credentials_json")
+        if isinstance(cred_obj, dict) and isinstance(cred_obj.get("claudeAiOauth"), dict) and cred_obj["claudeAiOauth"]:
+            return frozenset({"claudecode"})
+        return frozenset()
+
+    def build_runtime_overlay(
+        self,
+        creds: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+    ) -> RuntimeProviderOverlay | None:
+        return None
+
     def build_env(self, home: Path | None, creds: dict[str, Any], base_env: dict[str, str]) -> dict[str, str]:
         env = dict(base_env)
+        for key in STRIPPED_SUBSCRIPTION_ENV_KEYS:
+            env.pop(key, None)
         if home is not None:
             env["HOME"] = str(home)
             env["CLAUDE_CONFIG_DIR"] = str(home / ".claude")
         if creds.get("oauth_token"):
             env["CLAUDE_CODE_OAUTH_TOKEN"] = str(creds["oauth_token"])
-        if creds.get("api_key"):
-            env["ANTHROPIC_API_KEY"] = str(creds["api_key"])
         return env
 
     def infer_expiry(self, creds: dict[str, Any]) -> datetime | None:
@@ -96,8 +116,6 @@ class ClaudeCodeAdapter:
                 return str(sub)
         if creds.get("oauth_token"):
             return "claude-oauth-token"
-        if creds.get("api_key"):
-            return "anthropic-api-key"
         return None
 
     def refresh_if_needed(
@@ -112,4 +130,4 @@ class ClaudeCodeAdapter:
         return RefreshOutcome(False, creds, self.infer_expiry(creds), self.infer_subject(creds))
 
     def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
-        return [QuotaReading("claudecode", "5h", 1.0, None), QuotaReading("claudecode", "weekly", 1.0, None)]
+        return [QuotaReading("claude_sub", "5h", 1.0, None), QuotaReading("claude_sub", "weekly", 1.0, None)]
