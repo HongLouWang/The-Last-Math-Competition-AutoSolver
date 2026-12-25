@@ -33,6 +33,9 @@ class AgyAdapter:
             files["antigravity-oauth-token-unified"],
             json.dumps(creds["oauth_unified"], indent=2) + "\n",
         )
+        session_marker = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified-session"
+        if not session_marker.is_file():
+            atomic_write_0600(session_marker, "")
         if creds.get("settings_json") is not None:
             atomic_write_0600(
                 home / ".gemini" / "antigravity-cli" / "settings.json",
@@ -91,6 +94,10 @@ class AgyAdapter:
         return RefreshOutcome(changed, updated, self.infer_expiry(updated), self.infer_subject(updated))
 
     def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
+        if home is not None:
+            session_marker = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified-session"
+            if not session_marker.is_file():
+                atomic_write_0600(session_marker, "")
         env = self.build_env(home, creds, os.environ.copy())
         res = self._run(["agy", "usage", "--json"], env=env, timeout_s=90)
         if res.returncode != 0:

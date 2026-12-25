@@ -114,6 +114,8 @@ def test_agy_refresh_updates_token_from_usage_cli_and_parses_buckets(tmp_path: P
 
     def fake_runner(args, cwd=None, env=None, **kwargs):
         tok_path = Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified"
+        session_path = Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified-session"
+        assert session_path.is_file()
         data = json.loads(tok_path.read_text(encoding="utf-8"))
         data["token"]["access_token"] = "ya29.refreshed"
         data["token"]["expiry"] = "2026-12-23T05:00:00Z"
