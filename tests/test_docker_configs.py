@@ -24,7 +24,17 @@ def test_dockerignore_excludes_local_secrets_and_runtime_state():
         for line in (repo_root() / ".dockerignore").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     }
-    for required in ("config.json", "SK/*", "!SK/sk.json.example", "var/", "AGENTS.local.md", ".git/", ".env", "!.env.example"):
+    for required in (
+        "config.json",
+        "SK/*",
+        "!SK/sk.json.example",
+        "var/",
+        "AGENTS.local.md",
+        ".git/",
+        ".env",
+        "!.env.example",
+        "The-Last-Math-Competition-AutoResolver-Terminal/",
+    ):
         assert required in lines, f"{required} missing from .dockerignore"
 
 

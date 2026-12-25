@@ -37,3 +37,15 @@ regexes = [
   '''postgres:postgres@''',
   '''u:pw?@''',
 ]
+
+[[rules]]
+id = "tlmc-non-loopback-ipv4"
+description = "Non-loopback / non-fixture IPv4 address should not be committed"
+regex = '''\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b'''
+[rules.allowlist]
+regexes = [
+  '''\b127\.0\.0\.1\b''',
+  '''\b0\.0\.0\.0\b''',
+  '''\b10\.0\.0\.\d+\b''',
+  '''\b192\.0\.2\.\d+\b''',
+]

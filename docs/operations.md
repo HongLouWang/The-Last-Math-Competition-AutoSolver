@@ -274,35 +274,3 @@ RPC (`tlmc:ctl:*`):
    user tlmc_dashboard on >STRONG_PASSWORD ~tlmc:ctl:* -@all +xadd +blpop +ping
    ```
 3. Verify locally with `tlmc control call status '{}'`.
-
----
-
-## 5. Automated CI/CD & Zero-Interruption Server Deployment
-
-Each repository (`The-Last-Math-Competition-AutoResolver`, `Dashboard-Server`, and `Dashboard-Server-Frontend`) runs
-GitHub-hosted CI (`ubuntu-latest`) on every push to `main`:
-
-- **Main repository (`deploy-main`):** runs Ruff, Gitleaks, bytecode compilation + wheel build, unit tests, PostgreSQL + Redis integration tests, and Docker smoke tests before invoking the deploy job.
-- **Dashboard Backend (`deploy-dashboard-server`):** runs Ruff, Gitleaks, bytecode compilation, Django migration/system checks, unit tests, and Docker `/healthz` smoke test.
-- **Dashboard Frontend (`deploy-dashboard-frontend`):** runs Gitleaks, `npm test`, `tsc -b && vite build`, and Nginx container smoke tests.
-
-### 5.1 Active Worker Zero-Interruption Guarantee
-
-When `deploy-main` updates the AutoResolver server:
-
-- **No container restarts:** `The-Last-Math-Competition-AutoResolver`, PostgreSQL, and Redis containers are never stopped or recreated.
-- **Active proving workers remain untouched:** `tlmc worker <task_id>` and `tlmc triage-batch` run in detached POSIX sessions (`start_new_session=True`) with `stopasgroup=false` / `killasgroup=false` in `docker/supervisord.conf`. Stopping only `tlmc:*` supervisord services (`account-manager`, `scheduler`, `resumer`, `pr-tracker`, `pr-rework`, `control`, `archiver`) pauses new dispatches without signaling running workers, and the global pause flag is never modified.
-- **Atomic code rollout & rollback:** The runner streams a verified `git bundle` over SSH `stdin`, checks out atomically, compiles bytecode, runs `tlmc db upgrade` and `tlmc doctor --offline`, reloads `supervisord`, and rolls back cleanly if verification fails.
-
-### 5.2 Server Setup & Repository Configuration
-
-1. Install the restricted deploy handler on the target host:
-   ```bash
-   install -m 0755 scripts/server-ci-deploy.sh /usr/local/sbin/tlmc-ci-deploy
-   ```
-2. Create a dedicated Ed25519 deploy SSH keypair and restrict it in `/root/.ssh/authorized_keys`:
-   ```
-   command="/usr/local/sbin/tlmc-ci-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 <PUBLIC_KEY> tlmc-github-actions-deploy
-   ```
-3. Configure GitHub Actions repository secrets (`DEPLOY_SSH_HOST`, `DEPLOY_SSH_PORT`, `DEPLOY_SSH_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_SSH_KNOWN_HOSTS`) and repository variable `AUTO_DEPLOY_ENABLED=true` on each repository you want to auto-deploy.
-4. Manual re-deploy / forced rollback is available via `workflow_dispatch` with `deploy=true`.
