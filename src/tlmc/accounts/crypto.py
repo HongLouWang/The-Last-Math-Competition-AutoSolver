@@ -55,6 +55,15 @@ def _aad(account_id: uuid.UUID, provider: str) -> bytes:
     return f"{account_id}:{provider}".encode()
 
 
+LEGACY_AAD_PROVIDERS: dict[str, tuple[str, ...]] = {
+    "zai": ("zcode",),
+    "minimax": ("mcode",),
+    "codex_sub": ("codex",),
+    "claude_sub": ("claudecode",),
+    "openai_compat": ("opencode",),
+}
+
+
 class MasterKeyRing:
     """Holds one active 256-bit AES-GCM key and optional historical keys for rotation."""
 
@@ -104,7 +113,17 @@ class MasterKeyRing:
         try:
             nonce = base64.urlsafe_b64decode(nb64 + "=" * (-len(nb64) % 4))
             ct = base64.urlsafe_b64decode(cb64 + "=" * (-len(cb64) % 4))
-            pt = AESGCM(key).decrypt(nonce, ct, _aad(account_id, provider))
+            cipher = AESGCM(key)
+            pt: bytes | None = None
+            last_exc: Exception | None = None
+            for aad_provider in (provider, *LEGACY_AAD_PROVIDERS.get(provider, ())):
+                try:
+                    pt = cipher.decrypt(nonce, ct, _aad(account_id, aad_provider))
+                    break
+                except InvalidTag as exc:
+                    last_exc = exc
+            if pt is None:
+                raise last_exc or InvalidTag()
             obj = json.loads(pt.decode("utf-8"))
         except (InvalidTag, ValueError, UnicodeDecodeError) as exc:
             raise CredentialDecryptionError("credential authentication or decryption failed") from exc
