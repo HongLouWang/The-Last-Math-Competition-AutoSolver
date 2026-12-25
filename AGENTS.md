@@ -81,13 +81,21 @@ Read-only `tlmc ctx` commands: `tlmc ctx history <problem_id>`, `tlmc ctx search
 
 The reviewer sandbox contains no prover memory, transcripts, `result.json`, or `tlmc ctx`, so the review stays independent.
 
-## Multi-account manager
+## Multi-account manager & decoupled agent profiles
 
-Pools ZCode (`zcode`), Antigravity (`agy`), Codex (`codex`), OpenCode (`opencode`), MiniMax Code (`mcode`),
-Claude Code (`claudecode`), and GitHub (`github`) accounts with AES-256-GCM
-credential encryption (master key in `SK/sk.json` → `account_master_key` or `TLMC_ACCOUNT_MASTER_KEY`),
-per-account `0700` sandboxes and quota-aware routing. With an empty `tlmc.accounts` table the system falls back to
-single-account mode. Commands: `tlmc account import-ambient|login|list|show|refresh|set-limits|enable|disable|remove`,
+`tlmc` decouples **Coding Agents** (`zcode`, `opencode`, `mcode`, `agy`, `claudecode`, `codex`) from
+**Account Providers** (`agy`, `claude_sub`, `codex_sub`, `zai`, `minimax`, `openai_compat`,
+`anthropic_compat`, `gemini_api`, `github`). Named `agent_profiles` in `config.json` let different roles
+and fallbacks reuse the same Coding Agent with different models and native `thinking_effort` settings,
+while `agy`, `claudecode`, and `codex` remain strictly locked to their own official subscription providers
+(`agy`, `claude_sub`, `codex_sub`) with API keys disallowed. Open API providers (`zai`/`minimax` API keys,
+`openai_compat`, `anthropic_compat`, `gemini_api`) are shared across `zcode`, `opencode`, and `mcode` via
+per-run `0600` temporary config overlays.
+
+Credentials are encrypted with AES-256-GCM (master key in `SK/sk.json` → `account_master_key` or
+`TLMC_ACCOUNT_MASTER_KEY`) and materialized into per-account `0700` sandboxes with quota-aware routing.
+With an empty `tlmc.accounts` table the system falls back to single-account mode. Commands:
+`tlmc account import-ambient|login|list|show|refresh|set-limits|enable|disable|remove`,
 `tlmc account export-bundle|import-bundle`, `tlmc task rebind-account`. See `docs/operations.md`.
 
 > Make sure your use of any pooled third-party account complies with that service's terms.

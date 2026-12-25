@@ -127,10 +127,23 @@ docker compose exec app supervisorctl -c docker/supervisord.conf restart tlmc:*
 
 ## 3. Advanced: Multi-Account Pool
 
-> **Compliance Notice:** Before pooling multiple accounts for any third-party service (`zcode`, `agy`,
-> `codex`, `opencode`, `mcode`, `claudecode`, `github`), verify that your usage complies with that provider's Terms of Service.
+> **Compliance Notice:** Before pooling multiple accounts for any third-party service (`agy`,
+> `claude_sub`, `codex_sub`, `zai`, `minimax`, `openai_compat`, `anthropic_compat`, `gemini_api`, `github`),
+> verify that your usage complies with that provider's Terms of Service.
 > This feature is strictly optional: when the `tlmc.accounts` table is empty, `tlmc` runs in
 > single-account mode.
+
+`tlmc` decouples **Coding Agents** (`zcode`, `opencode`, `mcode`, `agy`, `claudecode`, `codex`) from
+**Account Providers** (9 providers):
+
+- **Proprietary official-subscription providers (strict 1:1 CLI binding, API keys forbidden):**
+  - `agy` → `agy` CLI only (Google OAuth)
+  - `claude_sub` → `claudecode` CLI only (official OAuth / setup-token)
+  - `codex_sub` → `codex` CLI only (ChatGPT OAuth)
+- **Open / shared providers (usable across `zcode`, `opencode`, `mcode` when backed by an API key):**
+  - `zai`, `minimax` (pure OAuth stays bound to `zcode`/`mcode`; API key accounts are shared across open CLIs)
+  - `openai_compat`, `anthropic_compat`, `gemini_api` (shared across `zcode`, `opencode`, `mcode` via per-run `0600` temporary overlays)
+- **Repository provider:** `github` (`sync` / `submit`).
 
 All pooled credentials are encrypted at rest in PostgreSQL using AES-256-GCM (master key in
 `TLMC_ACCOUNT_MASTER_KEY` or `SK/sk.json:account_master_key`) and materialized into per-account
@@ -147,28 +160,23 @@ tlmc account import-ambient
 Or authenticate a new account in an isolated `0700` sandbox (supports headless SSH):
 
 ```bash
-# ZCode (optional ZAI_API_KEY via stdin for remote quota checks)
-tlmc account login zcode --name zcode-1 --roles triage,prover --priority 20
-printf '%s\n' "$ZAI_API_KEY" | tlmc account login zcode --name zcode-1 --zai-api-key-stdin
+# Z.ai (OAuth for zcode, or API key shared across zcode/opencode/mcode)
+tlmc account login zai --name zai-1 --roles triage,prover --priority 20
+printf '%s\n' "$ZAI_API_KEY" | tlmc account login zai --name zai-api-1 --api-key-stdin --models glm-5,glm-4.5
 
-# Antigravity (Google OAuth)
+# MiniMax (OAuth for mcode, or API key shared across zcode/opencode/mcode)
+tlmc account login minimax --name minimax-1 --roles triage,prover,reviewer --priority 20
+printf '%s\n' "$MINIMAX_API_KEY" | tlmc account login minimax --name minimax-api-1 --api-key-stdin
+
+# Proprietary official subscriptions (OAuth / setup-token only; API keys are rejected)
 tlmc account login agy --name agy-1 --roles reviewer --priority 20
+tlmc account login codex_sub --name codex-1 --roles triage,prover,reviewer --priority 10
+tlmc account login claude_sub --name claude-1 --roles triage,prover,reviewer --priority 20
 
-# Codex (device-code OAuth or OpenAI API key)
-tlmc account login codex --name codex-1 --roles triage,prover,reviewer --priority 10
-printf '%s\n' "$OPENAI_API_KEY" | tlmc account login codex --name codex-api-1 --api-key-stdin
-
-# OpenCode (interactive OAuth or API key)
-tlmc account login opencode --name opencode-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$OPENCODE_API_KEY" | tlmc account login opencode --name opencode-api-1 --api-key-stdin
-
-# MiniMax Code (`mcode`, interactive OAuth or API key)
-tlmc account login mcode --name mcode-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$MINIMAX_API_KEY" | tlmc account login mcode --name mcode-api-1 --api-key-stdin
-
-# Claude Code (`claudecode`, interactive OAuth or Anthropic API key)
-tlmc account login claudecode --name claude-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$ANTHROPIC_API_KEY" | tlmc account login claudecode --name claude-api-1 --api-key-stdin
+# Open third-party API providers (shared across zcode, opencode, mcode)
+printf '%s\n' "$OPENAI_API_KEY" | tlmc account login openai_compat --name oai-1 --base-url https://api.openai.com/v1 --models gpt-5.4,o3 --api-key-stdin
+printf '%s\n' "$ANTHROPIC_API_KEY" | tlmc account login anthropic_compat --name anth-1 --base-url https://api.anthropic.com --models claude-opus-4-6 --api-key-stdin
+printf '%s\n' "$GEMINI_API_KEY" | tlmc account login gemini_api --name gem-1 --models gemini-2.5-pro --api-key-stdin
 
 # GitHub (sync-only by default unless --fork-repo is provided)
 tlmc account login github --name gh-sync --github-id <your-id> --roles sync
@@ -219,14 +227,32 @@ Supported `selection_policy` values (defined in `src/tlmc/config.py`):
 - `most_headroom`: prefers the account with the highest remaining quota headroom.
 - `priority_drain`: drains lower-`priority` (higher precedence) accounts first.
 
-Example `config.json` excerpt:
+Example `config.json` excerpt using decoupled `agent_profiles`:
 
 ```json
 {
+  "agent_profiles": {
+    "prover_zai": {
+      "coding_agent": "zcode",
+      "account_provider": "zai",
+      "model": "glm-5",
+      "thinking_effort": "max"
+    },
+    "prover_codex": {
+      "coding_agent": "codex",
+      "account_provider": "codex_sub",
+      "model": "gpt-5.4",
+      "thinking_effort": "high"
+    },
+    "reviewer_agy": {
+      "coding_agent": "agy",
+      "account_provider": "agy",
+      "model": "gemini-3.1-pro-high",
+      "disable_thinking_effort": true
+    }
+  },
   "prover": {
-    "cli": "zcode",
-    "model": "GLM-5.4",
-    "reasoning_level": "max",
+    "profile": "prover_zai",
     "selection_policy": "earliest_reset_balanced",
     "fallbacks": [
       { "cli": "codex", "model": "gpt-5.4", "effort": "high" }

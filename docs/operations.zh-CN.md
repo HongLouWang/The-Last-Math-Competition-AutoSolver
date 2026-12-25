@@ -121,8 +121,19 @@ docker compose exec app supervisorctl -c docker/supervisord.conf restart tlmc:*
 
 ## 3. 进阶：多账号池管理
 
-> **合规提示**：在对任何第三方服务（`zcode`、`agy`、`codex`、`opencode`、`mcode`、`claudecode`、`github`）启用多账号池之前，请务必确认你的使用方式符合对应服务商的服务条款。
+> **合规提示**：在对任何第三方服务（`agy`、`claude_sub`、`codex_sub`、`zai`、`minimax`、`openai_compat`、`anthropic_compat`、`gemini_api`、`github`）启用多账号池之前，请务必确认你的使用方式符合对应服务商的服务条款。
 > 该功能完全可选：当 `tlmc.accounts` 表为空时，`tlmc` 会自动以单账号模式运行。
+
+`tlmc` 将 **Coding Agent 执行器**（`zcode`、`opencode`、`mcode`、`agy`、`claudecode`、`codex`）与 **账号服务商**（9 类）彻底解耦：
+
+- **专有官方订阅服务商（严格 1:1 绑定各自 CLI，禁止 API Key / 第三方网关）**：
+  - `agy` → 仅限 `agy` CLI（Google OAuth）
+  - `claude_sub` → 仅限 `claudecode` CLI（官方 OAuth / setup-token）
+  - `codex_sub` → 仅限 `codex` CLI（ChatGPT OAuth）
+- **开放 / 共享服务商（含 API Key 时可跨 `zcode`、`opencode`、`mcode` 复用）**：
+  - `zai`、`minimax`（纯 OAuth 仅限原 CLI；API Key 账号可跨开放 CLI 共享）
+  - `openai_compat`、`anthropic_compat`、`gemini_api`（通过单次运行 `0600` 临时配置注入，跨 `zcode`/`opencode`/`mcode` 共享）
+- **仓库服务商**：`github`（`sync` / `submit`）。
 
 所有池化账号的凭据均使用 AES-256-GCM 加密存储于 PostgreSQL（主密钥位于 `TLMC_ACCOUNT_MASTER_KEY` 或 `SK/sk.json:account_master_key`），并在运行时物化到各自独立的 `0700` 沙箱目录 `$TLMC_VAR_DIR/accounts/<provider>/<account_id>/home/`。
 
@@ -137,28 +148,23 @@ tlmc account import-ambient
 或在隔离的 `0700` 沙箱中登录新账号（支持无头 SSH 环境）：
 
 ```bash
-# ZCode（可通过 stdin 传入可选 ZAI_API_KEY 用于远程额度查询）
-tlmc account login zcode --name zcode-1 --roles triage,prover --priority 20
-printf '%s\n' "$ZAI_API_KEY" | tlmc account login zcode --name zcode-1 --zai-api-key-stdin
+# Z.ai（OAuth 供 zcode 使用，或 API Key 供 zcode/opencode/mcode 共享）
+tlmc account login zai --name zai-1 --roles triage,prover --priority 20
+printf '%s\n' "$ZAI_API_KEY" | tlmc account login zai --name zai-api-1 --api-key-stdin --models glm-5,glm-4.5
 
-# Antigravity（Google OAuth）
+# MiniMax（OAuth 供 mcode 使用，或 API Key 供 zcode/opencode/mcode 共享）
+tlmc account login minimax --name minimax-1 --roles triage,prover,reviewer --priority 20
+printf '%s\n' "$MINIMAX_API_KEY" | tlmc account login minimax --name minimax-api-1 --api-key-stdin
+
+# 专有官方订阅（仅限官方 OAuth / setup-token，拒绝 API Key）
 tlmc account login agy --name agy-1 --roles reviewer --priority 20
+tlmc account login codex_sub --name codex-1 --roles triage,prover,reviewer --priority 10
+tlmc account login claude_sub --name claude-1 --roles triage,prover,reviewer --priority 20
 
-# Codex（设备码 OAuth 或 OpenAI API Key）
-tlmc account login codex --name codex-1 --roles triage,prover,reviewer --priority 10
-printf '%s\n' "$OPENAI_API_KEY" | tlmc account login codex --name codex-api-1 --api-key-stdin
-
-# OpenCode（交互式 OAuth 或 API Key）
-tlmc account login opencode --name opencode-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$OPENCODE_API_KEY" | tlmc account login opencode --name opencode-api-1 --api-key-stdin
-
-# MiniMax Code（`mcode`，交互式 OAuth 或 API Key）
-tlmc account login mcode --name mcode-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$MINIMAX_API_KEY" | tlmc account login mcode --name mcode-api-1 --api-key-stdin
-
-# Claude Code（`claudecode`，交互式 OAuth 或 Anthropic API Key）
-tlmc account login claudecode --name claude-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$ANTHROPIC_API_KEY" | tlmc account login claudecode --name claude-api-1 --api-key-stdin
+# 开放第三方 API 服务商（跨 zcode、opencode、mcode 共享）
+printf '%s\n' "$OPENAI_API_KEY" | tlmc account login openai_compat --name oai-1 --base-url https://api.openai.com/v1 --models gpt-5.4,o3 --api-key-stdin
+printf '%s\n' "$ANTHROPIC_API_KEY" | tlmc account login anthropic_compat --name anth-1 --base-url https://api.anthropic.com --models claude-opus-4-6 --api-key-stdin
+printf '%s\n' "$GEMINI_API_KEY" | tlmc account login gemini_api --name gem-1 --models gemini-2.5-pro --api-key-stdin
 
 # GitHub（未提供 --fork-repo 时默认仅授予 sync 角色）
 tlmc account login github --name gh-sync --github-id <your-id> --roles sync
@@ -207,14 +213,32 @@ tlmc account import-bundle /tmp/accounts.tlmc-bundle --overwrite
 - `most_headroom`：优先选择剩余额度余量最大的账号。
 - `priority_drain`：优先消耗 `priority` 数值更小（优先级更高）的账号。
 
-`config.json` 配置示例片段：
+使用解耦 `agent_profiles` 的 `config.json` 配置示例片段：
 
 ```json
 {
+  "agent_profiles": {
+    "prover_zai": {
+      "coding_agent": "zcode",
+      "account_provider": "zai",
+      "model": "glm-5",
+      "thinking_effort": "max"
+    },
+    "prover_codex": {
+      "coding_agent": "codex",
+      "account_provider": "codex_sub",
+      "model": "gpt-5.4",
+      "thinking_effort": "high"
+    },
+    "reviewer_agy": {
+      "coding_agent": "agy",
+      "account_provider": "agy",
+      "model": "gemini-3.1-pro-high",
+      "disable_thinking_effort": true
+    }
+  },
   "prover": {
-    "cli": "zcode",
-    "model": "GLM-5.4",
-    "reasoning_level": "max",
+    "profile": "prover_zai",
     "selection_policy": "earliest_reset_balanced",
     "fallbacks": [
       { "cli": "codex", "model": "gpt-5.4", "effort": "high" }
