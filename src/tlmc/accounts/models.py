@@ -8,22 +8,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from tlmc.agents.base import ModelPricing
 from tlmc.agents.spec import (
-    AGENT_ACCOUNT_PROVIDERS,
-    ALL_ACCOUNT_PROVIDERS,
-    AccountProviderId,
     CodingAgentId,
     normalize_legacy_account_provider,
 )
 
-ProviderId = AccountProviderId
-AccountRole = Literal["triage", "prover", "reviewer", "sync", "submit"]
+ProviderId = str
+ProviderKind = Literal["subscription", "metered_api"]
+AuthMethod = Literal["cli_oauth", "coding_plan_key", "api_key"]
+AccountRole = Literal["triage", "prover", "reviewer", "rework"]
 AccountStatus = Literal["active", "cooldown", "needs_reauth", "disabled"]
 RuntimeProtocol = Literal["openai_chat", "openai_responses", "anthropic_messages", "gemini"]
 
-AGENT_PROVIDERS: tuple[str, ...] = AGENT_ACCOUNT_PROVIDERS
-ALL_PROVIDERS: tuple[str, ...] = ALL_ACCOUNT_PROVIDERS
-ALL_ROLES: tuple[AccountRole, ...] = ("triage", "prover", "reviewer", "sync", "submit")
+ALL_ROLES: tuple[AccountRole, ...] = ("triage", "prover", "reviewer", "rework")
 
 
 class CredentialDecryptionError(Exception):
@@ -47,11 +45,14 @@ class RuntimeProviderOverlay:
 
 @dataclass(frozen=True)
 class AccountRecord:
+    """In-memory snapshot of a ``tlmc.accounts`` inference credential record."""
+
     id: uuid.UUID
     name: str
-    provider: ProviderId
+    provider_id: str
+    auth_method: AuthMethod
+    region: str | None
     subject: str | None
-    roles: list[str]
     priority: int
     status: AccountStatus
     status_reason: str | None
@@ -62,6 +63,8 @@ class AccountRecord:
     five_hour_min: float | None
     daily_token_limit: int | None
     weekly_token_limit: int | None
+    daily_budget_usd: float | None
+    weekly_budget_usd: float | None
     daily_request_limit: int | None
     encrypted_credentials: str
     credentials_sha256: str
@@ -73,77 +76,10 @@ class AccountRecord:
     metadata_json: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
 
-    def supported_models(self) -> list[str]:
-        raw = (self.metadata_json or {}).get("models")
-        if not isinstance(raw, list):
-            return []
-        return [str(m).strip() for m in raw if isinstance(m, str) and m.strip()]
-
-    def is_api_key_account(self) -> bool:
-        if self.provider in ("openai_compat", "anthropic_compat", "gemini_api"):
-            return True
-        return (self.metadata_json or {}).get("auth_mode") == "api_key"
-
-    def pricing(self) -> dict[str, float]:
-        raw = (self.metadata_json or {}).get("pricing")
-        if not isinstance(raw, dict):
-            return {}
-        out: dict[str, float] = {}
-        for k in ("input_per_1m_usd", "output_per_1m_usd", "cache_hit_per_1m_usd", "cache_miss_per_1m_usd"):
-            v = raw.get(k)
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
-                out[k] = float(v)
-        return out
-
-    def has_nonzero_pricing(self) -> bool:
-        return any(v > 0 for v in self.pricing().values())
-
-    def daily_budget_usd(self) -> float | None:
-        v = (self.metadata_json or {}).get("daily_budget_usd")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            return float(v)
-        return None
-
-    def weekly_budget_usd(self) -> float | None:
-        v = (self.metadata_json or {}).get("weekly_budget_usd")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            return float(v)
-        return None
-
-    def compute_cost_usd(
-        self,
-        input_tokens: int | None,
-        output_tokens: int | None,
-        cache_hit_tokens: int | None = None,
-        cache_miss_tokens: int | None = None,
-    ) -> float:
-        p = self.pricing()
-        if not p or not any(v > 0 for v in p.values()):
-            return 0.0
-        in_rate = p.get("input_per_1m_usd", 0.0)
-        out_rate = p.get("output_per_1m_usd", 0.0)
-        hit_rate = p.get("cache_hit_per_1m_usd")
-        miss_rate = p.get("cache_miss_per_1m_usd")
-
-        t_in = max(0, int(input_tokens or 0))
-        t_out = max(0, int(output_tokens or 0))
-        has_cache_usage = cache_hit_tokens is not None or cache_miss_tokens is not None
-        has_cache_pricing = hit_rate is not None or miss_rate is not None
-
-        if has_cache_usage and has_cache_pricing:
-            t_hit = max(0, int(cache_hit_tokens or 0))
-            t_miss = (
-                max(0, int(cache_miss_tokens))
-                if cache_miss_tokens is not None
-                else max(0, t_in - t_hit)
-            )
-            eff_hit = hit_rate if hit_rate is not None else in_rate
-            eff_miss = miss_rate if miss_rate is not None else in_rate
-            total = t_hit * eff_hit + t_miss * eff_miss + t_out * out_rate
-        else:
-            eff_in = in_rate if in_rate > 0 or miss_rate is None else miss_rate
-            total = t_in * eff_in + t_out * out_rate
-        return total / 1_000_000.0
+    @property
+    def provider(self) -> str:
+        """Alias for ``provider_id`` used by sandbox and adapter helpers."""
+        return self.provider_id
 
 
 @dataclass
@@ -156,19 +92,24 @@ class RefreshOutcome:
 
 @dataclass
 class BundleAccountEntry:
+    """Portable inference account entry for onboarding and encrypted bundle I/O."""
+
     name: str
-    provider: ProviderId
-    subject: str | None
-    roles: list[str]
-    priority: int
-    max_concurrent: int
-    weekly_min: float | None
-    five_hour_min: float | None
-    daily_token_limit: int | None
-    weekly_token_limit: int | None
-    daily_request_limit: int | None
-    metadata_json: dict[str, Any]
-    credentials: dict[str, Any]
+    provider_id: str
+    auth_method: AuthMethod
+    region: str | None = None
+    subject: str | None = None
+    priority: int = 100
+    max_concurrent: int = 2
+    weekly_min: float | None = None
+    five_hour_min: float | None = None
+    daily_token_limit: int | None = None
+    weekly_token_limit: int | None = None
+    daily_budget_usd: float | None = None
+    weekly_budget_usd: float | None = None
+    daily_request_limit: int | None = None
+    metadata_json: dict[str, Any] = field(default_factory=dict)
+    credentials: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -176,31 +117,42 @@ class BundleAccountEntry:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BundleAccountEntry:
         norm = dict(data)
-        if isinstance(norm.get("provider"), str):
-            norm["provider"] = normalize_legacy_account_provider(norm["provider"])
+        if "provider_id" not in norm and isinstance(norm.get("provider"), str):
+            norm["provider_id"] = normalize_legacy_account_provider(norm.pop("provider"))
+        elif isinstance(norm.get("provider_id"), str):
+            norm["provider_id"] = normalize_legacy_account_provider(norm["provider_id"])
+        norm.pop("roles", None)
+        if "auth_method" not in norm:
+            meta = norm.get("metadata_json") if isinstance(norm.get("metadata_json"), dict) else {}
+            if norm.get("provider_id") in ("zai_sub", "minimax_sub") and meta.get("auth_mode") == "api_key":
+                norm["auth_method"] = "coding_plan_key"
+            elif norm.get("provider_id") in ("agy", "claude_sub", "codex_sub", "zai_sub", "minimax_sub"):
+                norm["auth_method"] = "cli_oauth"
+            else:
+                norm["auth_method"] = "api_key"
         return cls(**norm)
 
 
 @dataclass
 class AccountLease:
+    """Active inference account lease acquired from :class:`AccountPool`."""
+
     lease_id: str
     account: AccountRecord
-    provider: ProviderId
-    model: str | None
-    reasoning_level: str | None
-    effort: str | None
+    provider_id: str
+    provider_kind: ProviderKind
+    coding_agent: CodingAgentId
+    agent_profile: str
+    model: str
+    thinking_effort: str | None
     sandbox_home: Path | None
     env_overrides: dict[str, str]
     credentials: dict[str, Any]
-    coding_agent: CodingAgentId | None = None
-    agent_profile: str | None = None
-    thinking_effort: str | None = None
+    resume_session: str | None = None
+    model_pricing: ModelPricing | None = None
     runtime_overlay: RuntimeProviderOverlay | None = None
 
-    def __post_init__(self) -> None:
-        if self.thinking_effort is None:
-            self.thinking_effort = self.effort if self.effort is not None else self.reasoning_level
-        if self.effort is None and self.thinking_effort is not None:
-            self.effort = self.thinking_effort
-        if self.reasoning_level is None and self.thinking_effort is not None:
-            self.reasoning_level = self.thinking_effort
+    @property
+    def provider(self) -> str:
+        """Alias for ``provider_id``."""
+        return self.provider_id

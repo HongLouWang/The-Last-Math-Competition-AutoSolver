@@ -15,10 +15,12 @@ from tlmc.accounts.leases import AccountLeaseStore
 from tlmc.accounts.models import AccountRecord
 
 LEGACY_SANDBOX_PROVIDER_DIR: dict[str, tuple[str, str]] = {
-    # (provider -> (legacy_dir_name, native_coding_agent))
+    # (provider_id -> (legacy_dir_name, native_coding_agent))
+    "zai_sub": ("zcode", "zcode"),
     "zai": ("zcode", "zcode"),
     "agy": ("agy", "agy"),
     "codex_sub": ("codex", "codex"),
+    "minimax_sub": ("mcode", "mcode"),
     "minimax": ("mcode", "mcode"),
     "claude_sub": ("claudecode", "claudecode"),
 }
@@ -125,7 +127,14 @@ class SandboxManager:
     def _current_hashes(self, home: Path, adapter: SandboxFileAdapter) -> dict[str, str | None]:
         return {name: _file_sha256(p) for name, p in adapter.watched_files(home).items()}
 
-    def _uses_native_sandbox_files(self, provider: str, coding_agent: str | None) -> bool:
+    def _uses_native_sandbox_files(
+        self,
+        provider: str,
+        coding_agent: str | None,
+        auth_method: str | None = None,
+    ) -> bool:
+        if auth_method is not None and auth_method != "cli_oauth":
+            return False
         if coding_agent is None:
             return True
         legacy = LEGACY_SANDBOX_PROVIDER_DIR.get(provider)
@@ -138,16 +147,16 @@ class SandboxManager:
         coding_agent: str | None = None,
     ) -> tuple[Path, dict[str, Any], dict[str, Any] | None]:
         """Ensure the 0700 sandbox home matches `account`, promoting uncommitted disk rotations."""
-        root = self.sandbox_root(account.provider, account.id, coding_agent)
+        root = self.sandbox_root(account.provider_id, account.id, coding_agent)
         home = root / "home"
-        native_files = self._uses_native_sandbox_files(account.provider, coding_agent)
+        native_files = self._uses_native_sandbox_files(account.provider_id, coding_agent, account.auth_method)
         with self.leases.cred_lock(account.id):
             root.mkdir(parents=True, exist_ok=True)
             home.mkdir(parents=True, exist_ok=True)
             os.chmod(root, 0o700)
             os.chmod(home, 0o700)
 
-            db_creds = self.keyring.decrypt_json(account.id, account.provider, account.encrypted_credentials)
+            db_creds = self.keyring.decrypt_json(account.id, account.provider_id, account.encrypted_credentials)
             if not native_files:
                 return home, db_creds, None
 
@@ -179,9 +188,9 @@ class SandboxManager:
         coding_agent: str | None = None,
     ) -> tuple[str, str, dict[str, Any]] | None:
         """If watched files in `home` changed since materialization, encrypt and return new credentials."""
-        if not self._uses_native_sandbox_files(account.provider, coding_agent):
+        if not self._uses_native_sandbox_files(account.provider_id, coding_agent, account.auth_method):
             return None
-        root = self.sandbox_root(account.provider, account.id, coding_agent)
+        root = self.sandbox_root(account.provider_id, account.id, coding_agent)
         home = root / "home"
         if not home.is_dir():
             return None
@@ -198,7 +207,7 @@ class SandboxManager:
             cur_hashes = self._current_hashes(home, adapter)
             if meta is not None and cur_hashes == (meta.get("files_sha256") or {}):
                 return None
-            prior_creds = self.keyring.decrypt_json(account.id, account.provider, account.encrypted_credentials)
+            prior_creds = self.keyring.decrypt_json(account.id, account.provider_id, account.encrypted_credentials)
             updated = adapter.extract_from_sandbox(home, prior_creds)
             if updated is None:
                 return None
@@ -206,6 +215,6 @@ class SandboxManager:
             if new_sha == account.credentials_sha256:
                 self._write_meta(root, account.credentials_version, cur_hashes)
                 return None
-            new_env, _ = self.keyring.encrypt_json(account.id, account.provider, updated)
+            new_env, _ = self.keyring.encrypt_json(account.id, account.provider_id, updated)
             self._write_meta(root, account.credentials_version + 1, cur_hashes)
             return new_env, new_sha, updated

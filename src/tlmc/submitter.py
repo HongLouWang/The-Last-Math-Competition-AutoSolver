@@ -18,6 +18,7 @@ from tlmc.db.repo import add_event, transition
 from tlmc.db.session import session_scope, utcnow
 from tlmc.gh import GhError
 from tlmc.git_mirror import GitError, mirror_lock
+from tlmc.github_pool import GitHubAccountPool
 from tlmc.paths import templates_dir
 from tlmc.redis_state import RedisState
 from tlmc.states import LocalStatus, UpstreamStatus
@@ -25,11 +26,30 @@ from tlmc.states import TaskState as S
 from tlmc.workspace import read_result
 
 log = logging.getLogger(__name__)
-COPY_IGNORE = shutil.ignore_patterns(".lake", "result.json", "*.aux", "*.log", "*.fls", "*.fdb_latexmk",
-                                     "*.out", "*.toc", "*.synctex.gz", "__pycache__")
+COPY_IGNORE = shutil.ignore_patterns(
+    ".lake",
+    "result.json",
+    "*.aux",
+    "*.log",
+    "*.fls",
+    "*.fdb_latexmk",
+    "*.out",
+    "*.toc",
+    "*.synctex.gz",
+    "__pycache__",
+)
 RETRY_LATER = timedelta(minutes=15)
 RATE_RETRY_LATER = timedelta(minutes=10)
 ATTEMPTS = 3
+
+CLI_LABELS: dict[str, str] = {
+    "zcode": "ZCode CLI",
+    "opencode": "OpenCode CLI",
+    "mcode": "MiniMax MCode CLI",
+    "agy": "Antigravity CLI",
+    "claudecode": "Claude Code CLI",
+    "codex": "Codex CLI",
+}
 
 
 def render_pr_body(**values: str) -> str:
@@ -55,10 +75,19 @@ def copy_submission(src: Path, dst: Path) -> None:
 
 
 class PrSubmitter:
-    def __init__(self, engine: Engine, settings_fn: Callable[[], Settings], redis_state: RedisState, mirror, gh,
-                 sync_fn: Callable[[], object] | None, clock: Callable[[], datetime] = utcnow,
-                 sleep: Callable[[float], None] = time.sleep, retry_delay_s: float = 30.0,
-                 account_pool=None):
+    def __init__(
+        self,
+        engine: Engine,
+        settings_fn: Callable[[], Settings],
+        redis_state: RedisState,
+        mirror,
+        gh,
+        sync_fn: Callable[[], object] | None,
+        clock: Callable[[], datetime] = utcnow,
+        sleep: Callable[[float], None] = time.sleep,
+        retry_delay_s: float = 30.0,
+        github_pool: GitHubAccountPool | None = None,
+    ):
         self.engine = engine
         self._settings_fn = settings_fn
         self.redis_state = redis_state
@@ -68,7 +97,7 @@ class PrSubmitter:
         self._clock = clock
         self._sleep = sleep
         self._delay = retry_delay_s
-        self.account_pool = account_pool
+        self.github_pool = github_pool
 
     def _retry(self, what: str, fn: Callable[[], object]):
         for attempt in range(ATTEMPTS):
@@ -78,7 +107,7 @@ class PrSubmitter:
                 log.warning("%s failed (attempt %d/%d): %s", what, attempt + 1, ATTEMPTS, exc)
                 if attempt == ATTEMPTS - 1:
                     raise
-                self._sleep(self._delay * (2 ** attempt))
+                self._sleep(self._delay * (2**attempt))
         raise AssertionError("unreachable")
 
     def _defer(self, task_id: uuid.UUID, event: str, payload: dict, delay: timedelta) -> S:
@@ -96,8 +125,12 @@ class PrSubmitter:
                 p.local_status = LocalStatus.solved_upstream
                 return S.ABORTED
             if p.foreign_open_prs:
-                transition(s, task_id, S.ABORTED,
-                           pause_reason=f"foreign open PR before submission: {p.foreign_open_prs[0].get('url')}")
+                transition(
+                    s,
+                    task_id,
+                    S.ABORTED,
+                    pause_reason=f"foreign open PR before submission: {p.foreign_open_prs[0].get('url')}",
+                )
                 p.local_status = LocalStatus.available
                 return S.ABORTED
         return None
@@ -113,7 +146,6 @@ class PrSubmitter:
     def submit(self, task_id: uuid.UUID) -> S:
         from tlmc.gh import GhClient
         from tlmc.git_mirror import GitMirror
-        from tlmc.wiring import CLI_LABELS
 
         settings = self._settings_fn()
         with session_scope(self.engine) as s:
@@ -121,12 +153,16 @@ class PrSubmitter:
             if task.state != S.READY_TO_SUBMIT:
                 return S(task.state)
             problem_id, outcome, ws, rounds = task.problem_id, task.outcome, Path(task.workspace_path), task.round
-            p_prov = task.prover_provider or settings.prover.cli
-            p_model = task.prover_model or settings.prover.model
+            p_cli = task.last_prover_coding_agent or task.last_prover_provider_id or "zcode"
+            p_model = task.last_prover_model or "unknown"
             last = s.scalar(select(Round).where(Round.task_id == task_id).order_by(Round.n.desc()).limit(1))
             check = last.check_result if last is not None else None
-            r_prov = (last.reviewer_provider if last and last.reviewer_provider else settings.reviewer.cli)
-            r_model = (last.reviewer_model if last and last.reviewer_model else settings.reviewer.model)
+            r_cli = (
+                (last.reviewer_coding_agent or last.reviewer_provider)
+                if last is not None
+                else None
+            ) or "agy"
+            r_model = (last.reviewer_model if last is not None and last.reviewer_model else "unknown")
             prev_info: dict | None = None
             if task.rework_of_submission_id is not None:
                 prev = s.get(Submission, task.rework_of_submission_id)
@@ -148,24 +184,41 @@ class PrSubmitter:
         if aborted is not None:
             return aborted
         if not self.redis_state.pr_rate_allow(settings.submit.max_prs_per_hour, self._clock().timestamp()):
-            return self._defer(task_id, "pr_rate_limited", {"max_per_hour": settings.submit.max_prs_per_hour},
-                               RATE_RETRY_LATER)
+            return self._defer(
+                task_id,
+                "pr_rate_limited",
+                {"max_per_hour": settings.submit.max_prs_per_hour},
+                RATE_RETRY_LATER,
+            )
 
         lease = None
         active_gh = self.gh
         active_mirror = self.mirror
-        gid = settings.github_id
-        fork = settings.fork_repo
-        if self.account_pool is not None and self.account_pool.has_github_accounts("submit"):
-            lease, block_reason, _ = self.account_pool.acquire_github("submit")
+        gid = str(getattr(settings, "github_id", "") or "")
+        fork = str(getattr(settings, "fork_repo", "") or getattr(self.mirror, "fork_repo", "") or "")
+        if self.github_pool is not None:
+            lease, block_reason, _ = self.github_pool.acquire("submit")
             if lease is None:
                 return self._defer(task_id, "submit_github_unavailable", {"reason": block_reason}, RATE_RETRY_LATER)
-            tok = str(lease.credentials["token"])
-            gid = str(lease.credentials.get("github_id") or settings.github_id)
-            fork = str(lease.credentials.get("fork_repo") or settings.fork_repo)
+            tok = lease.token
+            gid = lease.github_id or gid
+            fork = lease.fork_repo or fork
             active_gh = GhClient(tok)
-            active_mirror = GitMirror(self.mirror.path, fork, self.mirror.upstream_repo, tok,
-                                      runner=self.mirror._run, url_for=self.mirror._url_for)
+            active_mirror = GitMirror(
+                self.mirror.path,
+                fork,
+                self.mirror.upstream_repo,
+                tok,
+                runner=getattr(self.mirror, "_run", None),
+                url_for=getattr(self.mirror, "_url_for", None),
+            )
+        elif not gid or not fork:
+            return self._defer(
+                task_id,
+                "submit_github_unavailable",
+                {"reason": "no GitHub submit account configured"},
+                RATE_RETRY_LATER,
+            )
 
         strategy = settings.rework.resubmit_strategy
         attempt = (prev_info["attempt_no"] + 1) if prev_info else 1
@@ -187,8 +240,10 @@ class PrSubmitter:
                 self._retry("fetch upstream", lambda: (active_mirror.ensure(), active_mirror.fetch_upstream()))
                 active_mirror.start_branch(branch)
                 copy_submission(ws / "submission", active_mirror.path / rel)
-                sha = active_mirror.commit_all(f"Add submission for conjecture {problem_id} ({kind})",
-                                               f"{gid} <{gid}@users.noreply.github.com>")
+                sha = active_mirror.commit_all(
+                    f"Add submission for conjecture {problem_id} ({kind})",
+                    f"{gid} <{gid}@users.noreply.github.com>",
+                )
                 push_fn = (
                     (lambda: active_mirror.push(branch, fork_repo=fork))
                     if fork != getattr(active_mirror, "fork_repo", fork)
@@ -204,23 +259,35 @@ class PrSubmitter:
                     number, url = int(existing["number"]), existing.get("url") or ""
                 else:
                     body = render_pr_body(
-                        kind_title=kind.capitalize(), problem_id=problem_id, verdict=outcome or "",
-                        main_theorem=main_theorem, submission_dir=rel, axioms=axioms_from_check(check),
-                        prover_model=p_model, reviewer_model=r_model,
-                        prover_cli_label=CLI_LABELS.get(p_prov, "ZCode CLI"),
-                        reviewer_cli_label=CLI_LABELS.get(r_prov, "Antigravity CLI"),
+                        kind_title=kind.capitalize(),
+                        problem_id=problem_id,
+                        verdict=outcome or "",
+                        main_theorem=main_theorem,
+                        submission_dir=rel,
+                        axioms=axioms_from_check(check),
+                        prover_model=p_model,
+                        reviewer_model=r_model,
+                        prover_cli_label=CLI_LABELS.get(p_cli, p_cli),
+                        reviewer_cli_label=CLI_LABELS.get(r_cli, r_cli),
                         rounds=str(rounds),
                     )
                     if prev_info and prev_info["pr_number"]:
                         body = body.rstrip() + f"\n\nSupersedes #{prev_info['pr_number']}.\n"
-                    number, url = self._retry("create PR", lambda: active_gh.pr_create(
-                        settings.upstream_repo, f"{gid}:{branch}", "main", f"{kind.capitalize()} of conjecture {problem_id}",
-                        body))
+                    number, url = self._retry(
+                        "create PR",
+                        lambda: active_gh.pr_create(
+                            settings.upstream_repo,
+                            f"{gid}:{branch}",
+                            "main",
+                            f"{kind.capitalize()} of conjecture {problem_id}",
+                            body,
+                        ),
+                    )
         except (GitError, GhError) as exc:
             return self._defer(task_id, "submit_failed", {"error": str(exc)[:500]}, RETRY_LATER)
         finally:
-            if lease is not None:
-                self.account_pool.release_github(lease)
+            if lease is not None and self.github_pool is not None:
+                self.github_pool.release(lease)
 
         if prev_info and prev_info["pr_number"] and number != prev_info["pr_number"] and prev_info["pr_state"] == "open":
             try:
@@ -233,11 +300,22 @@ class PrSubmitter:
                 old_sub = s.get(Submission, prev_info["id"])
                 if old_sub is not None:
                     old_sub.pr_state = "superseded"
-            s.add(Submission(task_id=task_id, problem_id=problem_id, account_id=lease.account.id if lease else None,
-                             branch=branch, submission_dir=rel,
-                             commit_sha=sha, pr_number=number, pr_url=url, pr_state="open",
-                             attempt_no=attempt,
-                             rework_of_submission_id=prev_info["id"] if prev_info else None))
+            s.add(
+                Submission(
+                    task_id=task_id,
+                    problem_id=problem_id,
+                    github_account_id=lease.account.id if lease else None,
+                    github_account_name_snapshot=lease.account.name if lease else None,
+                    branch=branch,
+                    submission_dir=rel,
+                    commit_sha=sha,
+                    pr_number=number,
+                    pr_url=url,
+                    pr_state="open",
+                    attempt_no=attempt,
+                    rework_of_submission_id=prev_info["id"] if prev_info else None,
+                )
+            )
             transition(s, task_id, S.SUBMITTED, resume_after=None)
             s.get(Problem, problem_id).local_status = LocalStatus.submitted
         log.info("submitted task %s as PR #%s", task_id, number)
