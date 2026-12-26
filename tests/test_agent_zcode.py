@@ -229,3 +229,110 @@ def test_zcode_records_cache_hit_and_miss_tokens(tmp_path: Path):
         372800,
         3070,
     )
+
+
+def test_zcode_parses_usage_from_json_stdout_when_sandbox_db_missing(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    sandbox_zcode = tmp_path / "sandbox" / ".zcode"
+    sandbox_zcode.mkdir(parents=True)
+    payload = {
+        "sessionId": "sess_json_only",
+        "response": "done",
+        "usage": {
+            "source": "provider",
+            "inputTokens": 589254,
+            "outputTokens": 9560,
+            "totalTokens": 598814,
+            "cacheReadTokens": 517504,
+            "cacheWriteTokens": 0,
+        },
+    }
+
+    def fake_run(args, **kw):
+        return CmdResult(args, 0, json.dumps(payload), "", False, False, NOW, NOW + timedelta(seconds=5))
+
+    r = ZCodeRunner(
+        ProverCfg(model="gpt-6.3-astra", reasoning_level=None, thinking_effort=None),
+        runner=fake_run,
+        db_path=tmp_path / "nonexistent.sqlite",
+        log_dir=tmp_path / "nonexistent_log",
+    )
+    res = r.run(
+        AgentRequest(
+            "prover",
+            "solve",
+            ws,
+            60,
+            env_overrides={"ZCODE_HOME": str(sandbox_zcode)},
+        )
+    )
+    assert res.ok
+    assert res.session_id == "sess_json_only"
+    assert res.output_text == "done"
+    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
+        589254,
+        9560,
+        517504,
+        71750,
+    )
+
+
+def test_zcode_falls_back_to_default_db_when_sandbox_db_missing(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    default_db = tmp_path / "default.sqlite"
+    make_db(default_db, str(ws), level="max")
+    sandbox_zcode = tmp_path / "sandbox" / ".zcode"
+    sandbox_zcode.mkdir(parents=True)
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+
+    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=default_db, log_dir=log_dir)
+    res = r.run(
+        AgentRequest(
+            "prover",
+            "solve",
+            ws,
+            60,
+            resume_session="sess_new",
+            env_overrides={"ZCODE_HOME": str(sandbox_zcode)},
+        )
+    )
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens) == (100, 7)
+
+
+def test_zcode_falls_back_when_sandbox_db_is_stale(tmp_path: Path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    default_db = tmp_path / "default.sqlite"
+    make_db(default_db, str(ws), level="max")
+
+    # Simulate an imported ambient sandbox with a stale db.sqlite that lacks sess_new.
+    sandbox_zcode = tmp_path / "sandbox" / ".zcode"
+    stale_db = sandbox_zcode / "cli" / "db" / "db.sqlite"
+    stale_db.parent.mkdir(parents=True)
+    c = sqlite3.connect(stale_db)
+    c.execute("create table session (id text, directory text, time_created int, time_updated int)")
+    c.execute("create table message (id text, session_id text, time_created int, data text)")
+    c.execute("create table part (id text, message_id text, session_id text, time_created int, data text)")
+    c.commit()
+    c.close()
+
+    log_dir = tmp_path / "log"
+    log_dir.mkdir()
+
+    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=default_db, log_dir=log_dir)
+    res = r.run(
+        AgentRequest(
+            "prover",
+            "solve",
+            ws,
+            60,
+            resume_session="sess_new",
+            env_overrides={"ZCODE_HOME": str(sandbox_zcode)},
+        )
+    )
+    assert res.ok
+    assert (res.input_tokens, res.output_tokens) == (100, 7)

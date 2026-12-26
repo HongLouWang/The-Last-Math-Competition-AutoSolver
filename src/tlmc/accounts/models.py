@@ -141,7 +141,8 @@ class AccountRecord:
             eff_miss = miss_rate if miss_rate is not None else in_rate
             total = t_hit * eff_hit + t_miss * eff_miss + t_out * out_rate
         else:
-            total = t_in * in_rate + t_out * out_rate
+            eff_in = in_rate if in_rate > 0 or miss_rate is None else miss_rate
+            total = t_in * eff_in + t_out * out_rate
         return total / 1_000_000.0
 
 

@@ -29,7 +29,7 @@ def _extract_tokens_dict(obj: dict) -> dict | None:
     if not isinstance(tokens, dict):
         part = obj.get("part")
         if isinstance(part, dict):
-            tokens = part.get("tokens")
+            tokens = part.get("tokens") or part.get("usage")
     if not isinstance(tokens, dict):
         usage = obj.get("usage")
         if isinstance(usage, dict):

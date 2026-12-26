@@ -11,7 +11,14 @@ from pathlib import Path
 
 from tlmc.accounts.models import RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
-from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, TokenUsage, TokenUsageAccumulator
+from tlmc.agents.base import (
+    AgentRequest,
+    AgentResult,
+    FailureKind,
+    TokenUsage,
+    TokenUsageAccumulator,
+    parse_usage_tokens,
+)
 from tlmc.config import ProverCfg
 from tlmc.isolation import isolated_execution
 from tlmc.proc import CmdResult, Runner, run_cmd
@@ -28,6 +35,17 @@ def _ro(db: Path) -> sqlite3.Connection:
 
 def _ms(dt: datetime) -> int:
     return int(dt.timestamp() * 1000)
+
+
+def _has_session(db: Path, session_id: str) -> bool:
+    if not db.exists():
+        return False
+    try:
+        with _ro(db) as c:
+            row = c.execute("select 1 from session where id = ? limit 1", (session_id,)).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
 
 
 def find_session_for_cwd(db: Path, cwd: Path, since: datetime) -> str | None:
@@ -245,15 +263,10 @@ class ZCodeRunner:
     def run(self, req: AgentRequest) -> AgentResult:
         overrides = dict(req.env_overrides or {})
         zcode_home = Path(overrides["ZCODE_HOME"]) if "ZCODE_HOME" in overrides else None
-        active_db = (
-            req.cwd / ".tlmc" / "zcode-db.sqlite"
-            if self.cfg.session_db_per_task
-            else ((zcode_home / "cli" / "db" / "db.sqlite") if zcode_home else self._db)
-        )
-        active_log_dir = (zcode_home / "cli" / "log") if zcode_home else self._log_dir
-        if self.cfg.session_db_per_task:
-            active_db.parent.mkdir(parents=True, exist_ok=True)
-            overrides["ZCODE_SESSION_DB_PATH"] = str(active_db)
+        per_task_db = req.cwd / ".tlmc" / "zcode-db.sqlite" if self.cfg.session_db_per_task else None
+        if per_task_db is not None:
+            per_task_db.parent.mkdir(parents=True, exist_ok=True)
+            overrides["ZCODE_SESSION_DB_PATH"] = str(per_task_db)
         args = self.build_command(req)
         log_dir = req.log_dir or (req.cwd / ".tlmc" / "logs")
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -291,6 +304,17 @@ class ZCodeRunner:
         finally:
             if overlay_path is not None:
                 overlay_path.unlink(missing_ok=True)
+        candidate_dbs: list[Path] = []
+        if per_task_db is not None:
+            candidate_dbs.append(per_task_db)
+        else:
+            if zcode_home is not None:
+                candidate_dbs.append(zcode_home / "cli" / "db" / "db.sqlite")
+            if self._db not in candidate_dbs:
+                candidate_dbs.append(self._db)
+        sandbox_log_dir = (zcode_home / "cli" / "log") if zcode_home else None
+        active_log_dir = sandbox_log_dir if (sandbox_log_dir is not None and sandbox_log_dir.exists()) else self._log_dir
+
         parsed_out: dict = {}
         try:
             maybe_obj = json.loads(res.stdout) if res.stdout.lstrip().startswith("{") else {}
@@ -298,19 +322,43 @@ class ZCodeRunner:
                 parsed_out = maybe_obj
         except json.JSONDecodeError:
             parsed_out = {}
-        session = req.resume_session or parsed_out.get("sessionId") or find_session_for_cwd(active_db, req.cwd, res.started_at)
+        session = req.resume_session or parsed_out.get("sessionId")
+        active_db: Path | None = None
+        if session:
+            for cand in candidate_dbs:
+                if _has_session(cand, session):
+                    active_db = cand
+                    break
+        else:
+            for cand in candidate_dbs:
+                found = find_session_for_cwd(cand, req.cwd, res.started_at)
+                if found:
+                    session = found
+                    active_db = cand
+                    break
+        if active_db is None:
+            active_db = next((c for c in candidate_dbs if c.exists()), candidate_dbs[0])
         failures = scan_zcode_failures(active_log_dir, res.started_at - timedelta(seconds=5), session) if session else []
         kind, code, reset = classify_zcode(res, failures)
-        tin = tout = chit = cmiss = None
+        stdout_tok = parse_usage_tokens(parsed_out.get("usage"))
+        tin = stdout_tok.input_tokens
+        tout = stdout_tok.output_tokens
+        chit = stdout_tok.cache_hit_tokens
+        cmiss = stdout_tok.cache_miss_tokens
         if session and active_db.exists():
             sel = read_model_selection(active_db, session) or {}
             level = (sel.get("options") or {}).get("reasoningLevel")
             model_bad = bool(self.cfg.model and sel.get("modelId") != self.cfg.model)
-            level_bad = bool(self._level is not None and level != self._level)
+            level_bad = bool(
+                self._level is not None
+                and level != self._level
+                and not (self._runtime_overlay is not None and level == "enabled")
+            )
             if kind is None and (model_bad or level_bad):
                 kind, code = FailureKind.crash, "model_mismatch"
-            tok = sum_token_usage(active_db, session, res.started_at)
-            tin, tout, chit, cmiss = tok.input_tokens, tok.output_tokens, tok.cache_hit_tokens, tok.cache_miss_tokens
+            if tin is None and tout is None:
+                tok = sum_token_usage(active_db, session, res.started_at)
+                tin, tout, chit, cmiss = tok.input_tokens, tok.output_tokens, tok.cache_hit_tokens, tok.cache_miss_tokens
         output_text = parsed_out["response"] if isinstance(parsed_out.get("response"), str) else res.stdout
         return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
                            output_text, res.started_at, res.ended_at, tin, tout, chit, cmiss)
