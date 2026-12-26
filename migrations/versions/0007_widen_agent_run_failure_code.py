@@ -18,6 +18,9 @@ SCHEMA = "tlmc"
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    if bind.dialect.name != "postgresql":
+        return
     op.alter_column(
         "agent_runs",
         "failure_code",

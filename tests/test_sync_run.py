@@ -15,6 +15,7 @@ FIX = Path(__file__).parent / "fixtures"
 class FakeMirror:
     def __init__(self, path: Path):
         self.path = path
+        self.fork_repo = "example-user/The-Last-Math-Competition"
 
     def ensure(self):
         shutil.copy(FIX / "metadata_sample.csv", self.path / "metadata.csv")

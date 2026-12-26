@@ -4,7 +4,7 @@ from pathlib import Path
 import fakeredis
 import pytest
 
-from tests.helpers import seed_problems
+from tests.helpers import make_test_pool, seed_problems
 from tlmc.agents.base import FailureKind
 from tlmc.agents.fake import FakeAgentRunner, fail_result, ok_result
 from tlmc.config import load_settings, repo_root
@@ -34,7 +34,19 @@ def test_triage_batch_scores_problems(engine, tmp_path: Path):
 
     rs = RedisState(fakeredis.FakeRedis())
     settings = load_settings(repo_root() / "config.example.json")
-    assert run_triage_batch(engine, FakeAgentRunner("zcode", [step]), settings, rs, tmp_path / "triage") == 2
+    pool, _, _ = make_test_pool(engine, settings, rs, tmp_path)
+    runner = FakeAgentRunner("zcode", [step])
+    assert (
+        run_triage_batch(
+            engine,
+            settings,
+            rs,
+            tmp_path / "triage",
+            account_pool=pool,
+            runner_factory=lambda _lease, **_kw: runner,
+        )
+        == 2
+    )
     with session_scope(engine) as s:
         p1 = s.get(Problem, IDS[0])
         assert p1.triage_score == 0.9 and p1.triage_notes["small_counterexample_hint"] == "n=7"
@@ -52,7 +64,19 @@ def test_triage_failure_leaves_scores_empty(engine, tmp_path: Path):
     seed_problems(engine, IDS[:1])
     runner = FakeAgentRunner("zcode", [lambda r: fail_result("zcode", FailureKind.quota, "1310")])
     settings = load_settings(repo_root() / "config.example.json")
-    assert run_triage_batch(engine, runner, settings, RedisState(fakeredis.FakeRedis()), tmp_path / "t") == 0
+    rs = RedisState(fakeredis.FakeRedis())
+    pool, _, _ = make_test_pool(engine, settings, rs, tmp_path)
+    assert (
+        run_triage_batch(
+            engine,
+            settings,
+            rs,
+            tmp_path / "t",
+            account_pool=pool,
+            runner_factory=lambda _lease, **_kw: runner,
+        )
+        == 0
+    )
     with session_scope(engine) as s:
         assert s.get(Problem, IDS[0]).triage_score is None
         assert s.query(Event).filter_by(type="triage_failed").count() == 1

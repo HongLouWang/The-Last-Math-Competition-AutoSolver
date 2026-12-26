@@ -17,17 +17,22 @@ depends_on = None
 SCHEMA = "tlmc"
 
 
+def _schema(bind) -> str | None:
+    return SCHEMA if bind.dialect.name == "postgresql" else None
+
+
 def _cols(bind, table: str) -> set[str]:
-    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=SCHEMA)}
+    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=_schema(bind))}
 
 
 def upgrade() -> None:
     bind = op.get_bind()
+    schema = _schema(bind)
     run_cols = _cols(bind, "agent_runs")
     if "cache_hit_tokens" not in run_cols:
-        op.add_column("agent_runs", sa.Column("cache_hit_tokens", sa.BigInteger(), nullable=True), schema=SCHEMA)
+        op.add_column("agent_runs", sa.Column("cache_hit_tokens", sa.BigInteger(), nullable=True), schema=schema)
     if "cache_miss_tokens" not in run_cols:
-        op.add_column("agent_runs", sa.Column("cache_miss_tokens", sa.BigInteger(), nullable=True), schema=SCHEMA)
+        op.add_column("agent_runs", sa.Column("cache_miss_tokens", sa.BigInteger(), nullable=True), schema=schema)
 
 
 def downgrade() -> None:

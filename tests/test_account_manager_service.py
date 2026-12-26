@@ -12,6 +12,8 @@ from tlmc.db.models import Account, QuotaSnapshot
 from tlmc.db.session import session_scope
 from tlmc.quota.base import QuotaReading
 from tlmc.redis_state import RedisState
+from tlmc.routing.cache import RoutingSnapshotCache
+from tlmc.routing.presets import seed_builtin_routing
 from tlmc.services.account_manager import AccountManagerService
 
 pytestmark = pytest.mark.integration
@@ -31,8 +33,14 @@ class ScriptedAdapter:
     def extract_from_sandbox(self, home: Path, prior_creds: dict):
         return None
 
-    def build_env(self, home, creds, base_env):
+    def build_env(self, home, creds, base_env, **_kw):
         return base_env
+
+    def compatible_coding_agents(self, creds, metadata=None):
+        return frozenset({"codex"} if self.provider == "codex_sub" else {"agy"})
+
+    def build_runtime_overlay(self, creds, metadata=None):
+        return None
 
     def infer_expiry(self, creds):
         return datetime(2026, 12, 23, 5, 0, tzinfo=UTC)
@@ -59,23 +67,48 @@ def test_account_manager_recovers_cooldown_refreshes_tokens_and_isolates_revoked
     ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     rs = RedisState(fakeredis.FakeRedis())
     settings = load_settings(repo_root() / "config.example.json")
+    with session_scope(engine) as s:
+        seed_builtin_routing(s)
+    cache = RoutingSnapshotCache(engine, rs)
     adapters = {
         "codex_sub": ScriptedAdapter("codex_sub", mode="refresh"),
         "agy": ScriptedAdapter("agy", mode="revoked"),
     }
-    pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sbx", clock=lambda: now)
+    pool = AccountPool(
+        engine,
+        lambda: settings,
+        rs,
+        ring,
+        tmp_path / "sbx",
+        routing_cache=cache,
+        clock=lambda: now,
+        adapter_resolver=lambda psnap: adapters[psnap.id],
+    )
 
     with session_scope(engine) as s:
-        a_cool = Account(name="codex-cool", provider="codex_sub", roles=["prover"], status="cooldown",
-                         cooldown_until=now - timedelta(minutes=1), token_expires_at=now + timedelta(minutes=5),
-                         encrypted_credentials="", credentials_sha256="")
-        a_rev = Account(name="agy-rev", provider="agy", roles=["reviewer"], status="active",
-                        token_expires_at=now + timedelta(minutes=2),
-                        encrypted_credentials="", credentials_sha256="")
+        a_cool = Account(
+            name="codex-cool",
+            provider_id="codex_sub",
+            auth_method="cli_oauth",
+            status="cooldown",
+            cooldown_until=now - timedelta(minutes=1),
+            token_expires_at=now + timedelta(minutes=5),
+            encrypted_credentials="",
+            credentials_sha256="",
+        )
+        a_rev = Account(
+            name="agy-rev",
+            provider_id="agy",
+            auth_method="cli_oauth",
+            status="active",
+            token_expires_at=now + timedelta(minutes=2),
+            encrypted_credentials="",
+            credentials_sha256="",
+        )
         s.add_all([a_cool, a_rev])
         s.flush()
         for a in (a_cool, a_rev):
-            a.encrypted_credentials, a.credentials_sha256 = ring.encrypt_json(a.id, a.provider, {"gen": 1})
+            a.encrypted_credentials, a.credentials_sha256 = ring.encrypt_json(a.id, a.provider_id, {"gen": 1})
         cool_id, rev_id = a_cool.id, a_rev.id
 
     svc = AccountManagerService(pool, lambda: settings, clock=lambda: now)

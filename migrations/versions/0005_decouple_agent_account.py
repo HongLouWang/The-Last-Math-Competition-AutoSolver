@@ -17,8 +17,12 @@ depends_on = None
 SCHEMA = "tlmc"
 
 
+def _schema(bind) -> str | None:
+    return SCHEMA if bind.dialect.name == "postgresql" else None
+
+
 def _cols(bind, table: str) -> set[str]:
-    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=SCHEMA)}
+    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=_schema(bind))}
 
 
 def _is_postgres(bind) -> bool:
@@ -27,6 +31,9 @@ def _is_postgres(bind) -> bool:
 
 def upgrade() -> None:
     bind = op.get_bind()
+    if "provider" not in _cols(bind, "accounts"):
+        # Fresh DB already materialized with the 0008+ ORM metadata by 0001_initial.
+        return
 
     if _is_postgres(bind):
         op.alter_column("accounts", "provider", type_=sa.String(32), schema=SCHEMA)

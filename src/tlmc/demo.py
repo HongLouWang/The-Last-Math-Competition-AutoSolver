@@ -13,16 +13,21 @@ from pathlib import Path
 import redis
 from sqlalchemy import Engine, select, text
 
-from tlmc.agents.base import AgentRequest, AgentResult
+from tlmc.accounts.crypto import MasterKeyRing, generate_master_key
+from tlmc.accounts.models import AccountLease, AccountRecord, RefreshOutcome
+from tlmc.accounts.pool import AccountPool
+from tlmc.agents.base import AgentRequest, AgentResult, AgentRunner
 from tlmc.agents.fake import FakeAgentRunner, ok_result
 from tlmc.checker import CheckItem, CheckResult, check_layout, run_checks, scan_forbidden
 from tlmc.config import Settings, load_secrets, load_settings, repo_root
-from tlmc.db.models import Round, Task
+from tlmc.db.models import Account, Round, Task
 from tlmc.db.repo import ProblemSnapshot, create_task, upsert_problems
 from tlmc.db.session import create_schema, make_engine, session_scope
 from tlmc.paths import var_dir
-from tlmc.quota.base import QuotaStatus
+from tlmc.quota.base import QuotaReading
 from tlmc.redis_state import RedisState
+from tlmc.routing.cache import RoutingSnapshotCache
+from tlmc.routing.presets import seed_builtin_routing
 from tlmc.states import TaskState
 from tlmc.worker import Worker, WorkerDeps
 
@@ -66,9 +71,52 @@ class DemoSummary:
     real_toolchain: bool
 
 
-class _AlwaysOkGate:
-    def check(self, provider: str, role: str | None = None) -> QuotaStatus:
-        return QuotaStatus(provider, True, [], None, None)
+class _DemoAdapter:
+    """Zero-network ProviderAdapter for synthetic demo accounts."""
+
+    def __init__(self, provider: str):
+        self.provider = provider
+
+    def watched_files(self, home: Path) -> dict[str, Path]:
+        return {}
+
+    def materialize(self, home: Path, creds: dict) -> dict[str, Path]:
+        home.mkdir(parents=True, exist_ok=True)
+        return {}
+
+    def extract_from_sandbox(self, home: Path, prior_creds: dict) -> dict | None:
+        return None
+
+    def build_env(self, home: Path | None, creds: dict, base_env: dict[str, str], **_kw) -> dict[str, str]:
+        return dict(base_env)
+
+    def compatible_coding_agents(self, creds: dict, metadata: dict | None = None) -> frozenset[str]:
+        if self.provider == "agy":
+            return frozenset({"agy"})
+        return frozenset({"zcode", "opencode", "mcode"})
+
+    def build_runtime_overlay(self, creds: dict, metadata: dict | None = None):
+        return None
+
+    def infer_expiry(self, creds: dict) -> datetime | None:
+        return None
+
+    def infer_subject(self, creds: dict) -> str | None:
+        return f"demo@{self.provider}"
+
+    def refresh_if_needed(
+        self,
+        account: AccountRecord,
+        home: Path | None,
+        creds: dict,
+        now: datetime,
+        lead_s: int = 900,
+        force: bool = False,
+    ) -> RefreshOutcome:
+        return RefreshOutcome(refreshed=False)
+
+    def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict) -> list[QuotaReading]:
+        return [QuotaReading(self.provider, "5h", 1.0, None), QuotaReading(self.provider, "weekly", 1.0, None)]
 
 
 def create_demo_lean_template(dst: Path, toolchain: str) -> Path:
@@ -179,14 +227,49 @@ def run_demo_with_deps(
     demo_root.mkdir(parents=True, exist_ok=True)
     tpl = create_demo_lean_template(demo_root / "lean-template", demo_settings.lean.toolchain)
 
+    ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     digest = hashlib.sha256(DEMO_STATEMENT.encode("utf-8")).hexdigest()
     with session_scope(engine) as s:
+        seed_builtin_routing(s)
+        for name, prov_id, auth_method, creds in (
+            ("demo-zai", "zai_sub", "coding_plan_key", {"api_key": "demo-zai-key"}),
+            ("demo-agy", "agy", "cli_oauth", {"refresh_token": "demo-agy-token"}),
+        ):
+            if s.scalar(select(Account).where(Account.name == name)) is None:
+                aid = uuid.uuid4()
+                enc, sha = ring.encrypt_json(aid, prov_id, creds)
+                s.add(
+                    Account(
+                        id=aid,
+                        name=name,
+                        provider_id=prov_id,
+                        auth_method=auth_method,
+                        encrypted_credentials=enc,
+                        credentials_sha256=sha,
+                    )
+                )
         upsert_problems(
             s,
             [ProblemSnapshot(DEMO_PROBLEM_ID, DEMO_STATEMENT, digest, "open", None, [])],
             datetime.now(UTC),
         )
         tid = create_task(s, DEMO_PROBLEM_ID).id
+
+    cache = RoutingSnapshotCache(engine, redis_state)
+    pool = AccountPool(
+        engine,
+        lambda: demo_settings,
+        redis_state,
+        ring,
+        demo_root / "sandboxes",
+        routing_cache=cache,
+        adapter_resolver=lambda prov: _DemoAdapter(prov.id),
+    )
+    prover_runner = FakeAgentRunner("zcode", [_prover_round_1, _prover_round_2])
+    reviewer_runner = FakeAgentRunner("agy", [_reviewer_approve])
+
+    def _runner_factory(lease: AccountLease, *, role: str = "prover", **_kw) -> AgentRunner:
+        return reviewer_runner if role == "reviewer" else prover_runner
 
     checker = (
         (lambda ws, thm: run_checks(ws, thm, demo_settings, redis_state))
@@ -197,9 +280,6 @@ def run_demo_with_deps(
         engine=engine,
         settings_fn=lambda: demo_settings,
         redis_state=redis_state,
-        prover=FakeAgentRunner("zcode", [_prover_round_1, _prover_round_2]),
-        reviewer=FakeAgentRunner("agy", [_reviewer_approve]),
-        quota=_AlwaysOkGate(),
         checker=checker,
         submitter=None,
         lean_template=tpl,
@@ -207,6 +287,8 @@ def run_demo_with_deps(
         reviews_base=demo_root / "reviews",
         archive_base=demo_root / "archive",
         rules_md=DEMO_RULES,
+        account_pool=pool,
+        runner_factory=_runner_factory,
         heartbeat_s=0.2,
     )
     final_state = Worker(tid, deps).run()

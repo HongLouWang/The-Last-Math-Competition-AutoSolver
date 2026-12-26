@@ -25,16 +25,21 @@ _NEW_COLS = (
 )
 
 
+def _schema(bind) -> str | None:
+    return SCHEMA if bind.dialect.name == "postgresql" else None
+
+
 def _cols(bind, table: str) -> set[str]:
-    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=SCHEMA)}
+    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=_schema(bind))}
 
 
 def upgrade() -> None:
     bind = op.get_bind()
+    schema = _schema(bind)
     existing = _cols(bind, "agent_steps")
     for name, col_type in _NEW_COLS:
         if name not in existing:
-            op.add_column("agent_steps", sa.Column(name, col_type, nullable=True), schema=SCHEMA)
+            op.add_column("agent_steps", sa.Column(name, col_type, nullable=True), schema=schema)
 
 
 def downgrade() -> None:

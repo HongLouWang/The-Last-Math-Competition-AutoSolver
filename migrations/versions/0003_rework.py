@@ -18,34 +18,39 @@ depends_on = None
 SCHEMA = "tlmc"
 
 
+def _schema(bind) -> str | None:
+    return SCHEMA if bind.dialect.name == "postgresql" else None
+
+
 def _cols(bind, table: str) -> set[str]:
-    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=SCHEMA)}
+    return {c["name"] for c in sa.inspect(bind).get_columns(table, schema=_schema(bind))}
 
 
 def upgrade() -> None:
     bind = op.get_bind()
+    schema = _schema(bind)
     insp = sa.inspect(bind)
 
     if "rework_max_submissions" not in _cols(bind, "problems"):
-        op.add_column("problems", sa.Column("rework_max_submissions", sa.Integer(), nullable=True), schema=SCHEMA)
+        op.add_column("problems", sa.Column("rework_max_submissions", sa.Integer(), nullable=True), schema=schema)
 
     task_cols = _cols(bind, "tasks")
     if "rework_of_submission_id" not in task_cols:
-        op.add_column("tasks", sa.Column("rework_of_submission_id", sa.Integer(), nullable=True), schema=SCHEMA)
+        op.add_column("tasks", sa.Column("rework_of_submission_id", sa.Integer(), nullable=True), schema=schema)
     if "rework_context" not in task_cols:
-        op.add_column("tasks", sa.Column("rework_context", sa.Text(), nullable=True), schema=SCHEMA)
+        op.add_column("tasks", sa.Column("rework_context", sa.Text(), nullable=True), schema=schema)
 
     sub_cols = _cols(bind, "submissions")
     if "attempt_no" not in sub_cols:
         op.add_column(
             "submissions",
             sa.Column("attempt_no", sa.Integer(), nullable=False, server_default="1"),
-            schema=SCHEMA,
+            schema=schema,
         )
     if "rework_of_submission_id" not in sub_cols:
-        op.add_column("submissions", sa.Column("rework_of_submission_id", sa.Integer(), nullable=True), schema=SCHEMA)
+        op.add_column("submissions", sa.Column("rework_of_submission_id", sa.Integer(), nullable=True), schema=schema)
 
-    if not insp.has_table("rejections", schema=SCHEMA):
+    if not insp.has_table("rejections", schema=schema):
         op.create_table(
             "rejections",
             sa.Column("id", sa.Integer(), primary_key=True),
@@ -65,7 +70,7 @@ def upgrade() -> None:
         op.create_index("ix_tlmc_rejections_problem_id", "rejections", ["problem_id"], schema=SCHEMA)
         op.create_index("ix_tlmc_rejections_status", "rejections", ["status"], schema=SCHEMA)
 
-    if not insp.has_table("config_revisions", schema=SCHEMA):
+    if not insp.has_table("config_revisions", schema=schema):
         op.create_table(
             "config_revisions",
             sa.Column("id", sa.Integer(), primary_key=True),

@@ -124,12 +124,13 @@ def test_pause_and_disabled_gate(engine):
     seed_problems(engine, [PID])
     _seed_sub(engine, PID, 13, "closed")
     settings = load_settings(repo_root() / "config.example.json")
-    disabled = settings.model_copy(update={"rework": settings.rework.model_copy(update={"enabled": False})})
     gh = _FakeGh({13: {"state": "CLOSED", "comments": [{"author": {"login": "m"}, "body": "fix"}], "reviews": []}})
-    svc, spawner, rs = _make_service(engine, disabled, gh, _FixedSummarizer(Summary("lean_error", "fix", ["a"], True)))
-    assert svc.tick() == {}
 
-    svc2, spawner2, rs2 = _make_service(engine, settings, gh, _FixedSummarizer(Summary("lean_error", "fix", ["a"], True)))
-    rs2.set_pause(Pause.drain)
-    rep = svc2.tick()
-    assert rep["detected"] == 1 and rep["queued"] == 0 and spawner2.workers == []
+    svc, spawner, rs = _make_service(engine, settings, gh, _FixedSummarizer(Summary("lean_error", "fix", ["a"], True)))
+    rs.set_pause(Pause.drain)
+    rep = svc.tick()
+    assert rep["detected"] == 1 and rep["queued"] == 0 and spawner.workers == []
+
+    rs.set_pause(Pause.stop)
+    rep2 = svc.tick()
+    assert rep2["queued"] == 0 and spawner.workers == []

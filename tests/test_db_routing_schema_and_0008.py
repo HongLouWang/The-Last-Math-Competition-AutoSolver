@@ -309,3 +309,66 @@ def test_presets_and_migration_0008_module_loads():
     assert mod.revision == "0008"
     assert mod.down_revision == "0007"
     assert callable(mod.upgrade) and callable(mod.downgrade)
+
+
+def test_fresh_db_sequential_migrations_0001_to_0008():
+    """Simulate fresh DB upgrade 0001 -> 0008 where 0001 creates the latest ORM schema."""
+    import sqlalchemy as sa
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+
+    eng = create_engine("sqlite:///:memory:", execution_options={"schema_translate_map": {"tlmc": None}})
+
+    @event.listens_for(eng, "connect")
+    def _enable_fk(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    versions_dir = repo_root() / "migrations" / "versions"
+    migration_files = sorted(versions_dir.glob("000*.py"))
+    assert [p.name[:4] for p in migration_files] == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+        "0006",
+        "0007",
+        "0008",
+    ]
+
+    with eng.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            for idx, path in enumerate(migration_files):
+                spec = importlib.util.spec_from_file_location(f"mig_seq_{idx}", path)
+                assert spec is not None and spec.loader is not None
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                mod.upgrade()
+
+        insp = sa.inspect(conn)
+        acct_cols = {c["name"] for c in insp.get_columns("accounts")}
+        task_cols = {c["name"] for c in insp.get_columns("tasks")}
+        sub_cols = {c["name"] for c in insp.get_columns("submissions")}
+        run_cols = {c["name"] for c in insp.get_columns("agent_runs")}
+
+        # 0002 and 0005 must NOT re-add legacy columns when provider_id is already present
+        assert "provider_id" in acct_cols
+        assert "provider" not in acct_cols
+        assert "prover_account_id" not in task_cols
+        assert "prover_provider" not in task_cols
+        assert "affinity_account_id" in task_cols
+        assert "account_id" not in sub_cols
+        assert "github_account_id" in sub_cols
+        assert "account_provider" not in run_cols
+        assert "provider_id" in run_cols
+
+    # Built-in routing rows should be seeded by 0008
+    with session_scope(eng) as s:
+        providers = {p.id for p in s.scalars(select(Provider))}
+        assert {"agy", "claude_sub", "codex_sub", "zai_sub", "minimax_sub"}.issubset(providers)
+        roles = {r.role for r in s.scalars(select(RoleRoute))}
+        assert roles == {"triage", "prover", "reviewer", "rework"}
+    eng.dispose()

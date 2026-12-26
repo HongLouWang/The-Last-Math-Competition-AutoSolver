@@ -48,13 +48,15 @@ def test_accounts_table_and_foreign_key_columns_exist(engine):
     from sqlalchemy import inspect
 
     from tlmc.db.models import Account
+    from tlmc.routing.presets import seed_builtin_routing
 
     with session_scope(engine) as s:
+        seed_builtin_routing(s)
         acct = Account(
             name="glm-1",
-            provider="zcode",
+            provider_id="zai_sub",
+            auth_method="coding_plan_key",
             subject="user@z.ai",
-            roles=["triage", "prover"],
             priority=10,
             max_concurrent=2,
             encrypted_credentials="v1:default:aa:bb",
@@ -67,7 +69,14 @@ def test_accounts_table_and_foreign_key_columns_exist(engine):
     insp = inspect(engine)
     schema = engine.get_execution_options().get("schema_translate_map", {}).get("tlmc", "tlmc")
     task_cols = {c["name"] for c in insp.get_columns("tasks", schema=schema)}
-    assert {"prover_account_id", "prover_provider", "prover_model", "prover_session_id"} <= task_cols
+    assert {
+        "affinity_account_id",
+        "affinity_provider_id",
+        "affinity_coding_agent",
+        "affinity_session_id",
+        "pinned_profile_name",
+        "pinned_account_id",
+    } <= task_cols
     round_cols = {c["name"] for c in insp.get_columns("rounds", schema=schema)}
     assert {"reviewer_account_id", "reviewer_provider", "reviewer_model", "reviewer_session_id"} <= round_cols
 

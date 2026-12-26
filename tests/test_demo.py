@@ -44,6 +44,34 @@ def test_fast_checker_rejects_sorry_and_accepts_clean_demo(tmp_path: Path):
     assert (ws / "submission" / "report.pdf").is_file()
 
 
+def test_demo_end_to_end_two_round_pipeline_sqlite(tmp_path: Path):
+    from sqlalchemy import create_engine, event
+
+    from tlmc.db.models import Base
+
+    eng = create_engine("sqlite:///:memory:", execution_options={"schema_translate_map": {"tlmc": None}})
+
+    @event.listens_for(eng, "connect")
+    def _enable_fk(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    Base.metadata.create_all(eng)
+    try:
+        settings = load_settings(repo_root() / "config.example.json")
+        rs = RedisState(fakeredis.FakeRedis(), prefix="tlmc:demo:")
+        summary = run_demo_with_deps(eng, rs, settings, tmp_path / "demo", real_toolchain=False)
+        assert summary.final_state == TaskState.READY_TO_SUBMIT
+        assert summary.rounds == 2
+        assert summary.round_statuses == ["rejected_check", "accepted"]
+        assert (summary.workspace_path / "submission" / "report.pdf").is_file()
+        assert summary.review_sandbox_path.is_dir()
+        assert not (summary.review_sandbox_path / "result.json").exists()
+    finally:
+        eng.dispose()
+
+
 @pytest.mark.integration
 def test_demo_end_to_end_two_round_pipeline(engine, tmp_path: Path):
     settings = load_settings(repo_root() / "config.example.json")

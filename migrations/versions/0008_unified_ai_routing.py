@@ -777,7 +777,17 @@ def _migrate_data(bind) -> None:
             )
 
 
-def _replace_fk(bind, table: str, column: str, ref_table: str, ref_col: str, ondelete: str, fk_name: str) -> None:
+def _replace_fk(
+    bind,
+    table: str,
+    column: str,
+    ref_table: str,
+    ref_col: str,
+    ondelete: str,
+    fk_name: str,
+    *,
+    onupdate: str | None = None,
+) -> None:
     if not _is_postgres(bind):
         return
     schema = _schema(bind)
@@ -793,6 +803,7 @@ def _replace_fk(bind, table: str, column: str, ref_table: str, ref_col: str, ond
         source_schema=schema,
         referent_schema=schema,
         ondelete=ondelete,
+        onupdate=onupdate,
     )
 
 
@@ -809,15 +820,14 @@ def _finalize_constraints_and_drop_legacy(bind) -> None:
         op.alter_column("rounds", "reviewer_provider", type_=sa.String(64), schema=schema)
         op.alter_column("quota_snapshots", "provider", type_=sa.String(64), schema=schema)
 
-        op.create_foreign_key(
-            "fk_accounts_provider_id",
+        _replace_fk(
+            bind,
             "accounts",
+            "provider_id",
             "providers",
-            ["provider_id"],
-            ["id"],
-            source_schema=schema,
-            referent_schema=schema,
-            ondelete="RESTRICT",
+            "id",
+            "RESTRICT",
+            "fk_accounts_provider_id",
             onupdate="CASCADE",
         )
         if "ix_tlmc_accounts_provider_id" not in _indexes(bind, "accounts"):
