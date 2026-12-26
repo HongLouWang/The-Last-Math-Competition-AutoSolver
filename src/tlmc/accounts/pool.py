@@ -197,7 +197,7 @@ class AccountPool:
 
     def hydrate_cost_usd(self, acct: AccountRecord, now: datetime) -> tuple[float, float]:
         """Compute (day_cost_usd, week_cost_usd) from AgentRun token usage and account pricing."""
-        if not acct.pricing():
+        if not acct.has_nonzero_pricing():
             return 0.0, 0.0
         u = now.astimezone(UTC)
         day_start = datetime(u.year, u.month, u.day, tzinfo=UTC)

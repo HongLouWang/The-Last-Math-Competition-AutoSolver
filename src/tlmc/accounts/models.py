@@ -95,6 +95,9 @@ class AccountRecord:
                 out[k] = float(v)
         return out
 
+    def has_nonzero_pricing(self) -> bool:
+        return any(v > 0 for v in self.pricing().values())
+
     def daily_budget_usd(self) -> float | None:
         v = (self.metadata_json or {}).get("daily_budget_usd")
         if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
@@ -115,7 +118,7 @@ class AccountRecord:
         cache_miss_tokens: int | None = None,
     ) -> float:
         p = self.pricing()
-        if not p:
+        if not p or not any(v > 0 for v in p.values()):
             return 0.0
         in_rate = p.get("input_per_1m_usd", 0.0)
         out_rate = p.get("output_per_1m_usd", 0.0)

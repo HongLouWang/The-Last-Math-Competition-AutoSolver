@@ -106,6 +106,9 @@ class PricingBody(_StrictBody):
             v = getattr(self, k)
             if v is not None:
                 out[k] = float(v)
+        # All-zero pricing means unmetered / no budget limit.
+        if not any(val > 0 for val in out.values()):
+            return {}
         return out
 
 

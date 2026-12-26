@@ -159,4 +159,57 @@ def test_connection_probe_handles_full_chat_completions_url_and_scrubs_key(monke
     assert res["ok"] is True
     assert captured["url"] == "https://api.openlux.ai/v1/chat/completions"
     assert captured["json"]["model"] == "gpt-6.3-astra"
+    assert captured["json"]["max_tokens"] == 16
     assert "dummy-probe-token-value" not in str(res)
+
+
+def test_zero_pricing_and_zero_budgets_are_unlimited() -> None:
+    from tlmc.control.accounts_ops import PricingBody
+
+    # All-zero pricing clears to empty dict (unmetered / unlimited)
+    assert PricingBody(
+        input_per_1m_usd=0.0,
+        output_per_1m_usd=0.0,
+        cache_hit_per_1m_usd=0.0,
+        cache_miss_per_1m_usd=0.0,
+    ).to_clean_dict() == {}
+
+    # Mixed positive + zero preserves explicit 0.0 (e.g., free cache hits)
+    mixed = PricingBody(input_per_1m_usd=2.0, cache_hit_per_1m_usd=0.0).to_clean_dict()
+    assert mixed == {"input_per_1m_usd": 2.0, "cache_hit_per_1m_usd": 0.0}
+
+    # Zero budgets & all-zero pricing impose no limit in selector
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    acct = _make_api_account(
+        pricing={"input_per_1m_usd": 0.0, "output_per_1m_usd": 0.0},
+        daily_budget_usd=0.0,
+        weekly_budget_usd=0.0,
+    )
+    assert acct.has_nonzero_pricing() is False
+    assert acct.daily_budget_usd() is None
+    assert acct.weekly_budget_usd() is None
+    assert acct.compute_cost_usd(1_000_000, 1_000_000) == 0.0
+
+    ranked, reasons, resume_at = rank_candidates(
+        [
+            CandidateInput(
+                account=acct,
+                readings=[],
+                active_leases=0,
+                usage=(999_999, 999_999, 5),
+                compatible_agents=frozenset({"zcode"}),
+                cost_usage=(999.0, 999.0),
+            )
+        ],
+        role="prover",
+        default_weekly_min=0.2,
+        default_five_hour_min=0.2,
+        github_min=0.1,
+        policy="most_headroom",
+        now=now,
+        coding_agent="zcode",
+    )
+    assert len(ranked) == 1
+    assert ranked[0].headroom == pytest.approx(1.0)
+    assert reasons == []
+    assert resume_at is None

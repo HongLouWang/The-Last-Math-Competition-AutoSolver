@@ -128,7 +128,7 @@ def probe_api_connection(
                 payload = {
                     "model": first_model,
                     "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": 1,
+                    "max_tokens": 16,
                 }
     elif provider == "anthropic_compat":
         headers["x-api-key"] = key
@@ -146,7 +146,7 @@ def probe_api_connection(
         first_model = probe_model
         payload = {
             "model": probe_model,
-            "max_tokens": 1,
+            "max_tokens": 16,
             "messages": [{"role": "user", "content": "ping"}],
         }
     elif provider == "gemini_api":
@@ -157,7 +157,7 @@ def probe_api_connection(
             url = f"{base}/v1beta/models/{first_model}:generateContent"
             payload = {
                 "contents": [{"parts": [{"text": "ping"}]}],
-                "generationConfig": {"maxOutputTokens": 1},
+                "generationConfig": {"maxOutputTokens": 16},
             }
         else:
             method = "GET"
