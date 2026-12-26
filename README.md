@@ -176,3 +176,9 @@ Initialize optional monitoring & control clients with `git submodule update --in
 TLMC_TEST_PG_URL=postgresql://... .venv/bin/pytest -m integration  # integration tests
 .venv/bin/ruff check src tests                                 # lint
 ```
+
+---
+
+## License
+
+This project is licensed under the [GNU General Public License v3.0 (GPL-3.0)](./LICENSE).

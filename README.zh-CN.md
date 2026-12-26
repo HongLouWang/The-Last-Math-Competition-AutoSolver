@@ -172,3 +172,9 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 TLMC_TEST_PG_URL=postgresql://... .venv/bin/pytest -m integration  # 集成测试
 .venv/bin/ruff check src tests                                     # 代码检查
 ```
+
+---
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0 (GPL-3.0)](./LICENSE) 协议开源。
