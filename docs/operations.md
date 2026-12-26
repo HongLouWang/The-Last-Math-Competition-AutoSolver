@@ -3,7 +3,8 @@
 [中文版](./operations.zh-CN.md)
 
 This guide covers containerized deployment, configuration via environment variables, service management,
-and the optional multi-account manager.
+unified 4-layer AI routing & 6-rate costing (`provider` / `account` / `profile` / `role` / `github` / `routing`),
+PR rework, and the Redis control channel.
 
 ---
 
@@ -22,15 +23,15 @@ Database & Redis resolution order:
 |---|---|---|
 | `TLMC_ROOT` | Repository / app root directory | Package parent directory (`/app` in Docker) |
 | `TLMC_VAR_DIR` | Mutable runtime data directory (`mirror/`, `runs/`, `reviews/`, `archive/`, `accounts/`, `logs/`) | `$TLMC_ROOT/var` |
-| `TLMC_CONFIG` | Path to `config.json` | `$TLMC_ROOT/config.json` |
+| `TLMC_CONFIG` | Path to `config.json` (static system/daemon knobs) | `$TLMC_ROOT/config.json` |
 | `TLMC_SECRETS` | Path to `SK/sk.json` | `$TLMC_ROOT/SK/sk.json` |
 | `TLMC_PG_URL` | PostgreSQL connection URL (highest priority) | `SK/sk.json:pg_url` |
 | `TLMC_PG_HOST` (+ `PORT`, `USER`, `PASSWORD`, `DB`) | Discrete PostgreSQL connection fields (used when `TLMC_PG_URL` is unset and `TLMC_PG_HOST` is non-empty) | unset |
 | `TLMC_REDIS_URL` | Redis connection URL (highest priority) | `SK/sk.json:redis_url` |
 | `TLMC_REDIS_HOST` (+ `PORT`, `USER`, `PASSWORD`, `DB`) | Discrete Redis connection fields (used when `TLMC_REDIS_URL` is unset and `TLMC_REDIS_HOST` is non-empty) | unset |
-| `TLMC_GITHUB_TOKEN` | GitHub PAT for `gh` / mirror push | `SK/sk.json:github_token` (or ambient `gh auth`) |
-| `TLMC_ZAI_OAUTH_TOKEN` | Z.ai quota token (alias: `ZAI_API_KEY`) | `SK/sk.json:zai_oauth_token` / `ZAI_API_KEY` |
-| `TLMC_ACCOUNT_MASTER_KEY` | 256-bit URL-safe base64 key for `tlmc.accounts` encryption | `SK/sk.json:account_master_key` |
+| `TLMC_GITHUB_TOKEN` | Fallback GitHub PAT for `sync` / `pr-tracker` / `doctor` when `tlmc.github_accounts` has no `sync` account (PR `submit` requires a `can_submit=true` row in `tlmc.github_accounts`) | `SK/sk.json:github_token` (or ambient `gh auth`) |
+| `TLMC_ZAI_OAUTH_TOKEN` | Ambient Z.ai monitor key read during `tlmc account import-ambient` (alias: `ZAI_API_KEY`; not read directly by workers at runtime) | `SK/sk.json:ZAI_API_KEY` / `zai_oauth_token` |
+| `TLMC_ACCOUNT_MASTER_KEY` | 256-bit URL-safe base64 key for AES-256-GCM encryption of `tlmc.accounts` and `tlmc.github_accounts` | `SK/sk.json:account_master_key` |
 | `TLMC_CONTROL_HMAC_KEY` | 64-hex shared HMAC-SHA256 key for the Redis control channel (`tlmc:ctl:*`) | `SK/sk.json:control_hmac_key` |
 | `TLMC_AUTO_MIGRATE` | Run `tlmc db upgrade` on container boot (`1` / `0`) | `1` |
 | `TLMC_AUTOSTART` | Start supervisord daemons on container boot (`1` / `0`) | `0` (also enabled if `$TLMC_VAR_DIR/autostart` exists) |
@@ -47,7 +48,7 @@ Three Compose topologies are provided so you can either deploy the full stack wi
 with `init: true` so orphaned worker subprocesses are reaped cleanly.
 
 ```bash
-# One-click deploy (creates .env, config.json, SK/sk.json, migrates DB, verifies doctor)
+# One-click deploy (creates .env, config.json, SK/sk.json, runs db upgrade, doctor & real-toolchain demo)
 ./scripts/deploy.sh --demo
 
 # Or manually with Docker Compose:
@@ -58,10 +59,15 @@ docker compose run --rm app tlmc doctor --offline --require-toolchain
 docker compose run --rm app tlmc demo --real-toolchain
 ```
 
-If optional Dashboard submodules are checked out (`git submodule update --init --recursive`), add
-`-f docker/compose.dashboard.yaml` (or pass `--with-dashboard` to `./scripts/deploy.sh`) to start the
-Dashboard Backend (`127.0.0.1:8011`) and Frontend (`127.0.0.1:8012`) alongside the stack. You can also
-connect to the Dashboard Backend using the cross-platform
+If optional Dashboard submodules are checked out (`git submodule update --init --recursive`), `./scripts/deploy.sh`
+automatically detects them and includes `docker/compose.dashboard.yaml` by default (pass `--no-dashboard` to skip,
+or `--with-dashboard` to require it), starting the Dashboard Backend (`127.0.0.1:8011`) and Frontend (`127.0.0.1:8012`)
+alongside the stack. Before calling `/api/v1/*` from the Dashboard or Terminal TUI:
+1. Initialize `The-Last-Math-Competition-AutoSolver-Dashboard-Server/SK/sk.json` from its `SK/sk.json.example`;
+2. Set the identical 64-hex `control_hmac_key` in both `SK/sk.json` (AutoSolver) and `Dashboard-Server/SK/sk.json`;
+3. Generate a browser access key via `manage.py set_access_key` (see [Dashboard Server README](../The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.md) and Section 4.2).
+
+You can also connect to the Dashboard Backend using the cross-platform
 [Terminal TUI client](../The-Last-Math-Competition-AutoSolver-Terminal/README.md).
 
 ### 2.2 Mode B: Standalone PostgreSQL & Redis (`docker/infra/compose.yaml`)
@@ -97,7 +103,7 @@ docker compose --env-file .env -f docker/compose.app.yaml -f docker/compose.conf
 ### Mounting Agent CLIs & Config
 
 The open-source container image intentionally does not bundle proprietary third-party agent CLIs
-(`zcode`, `agy`, `codex`, `opencode`, `mcode`, `claudecode`). To run real tasks, mount your `config.json`, `SK/sk.json` (`0600`), and
+(`zcode`, `opencode`, `mcode`, `agy`, `claudecode`, `codex`). To run real tasks, mount your `config.json`, `SK/sk.json` (`0600`), and
 any required CLI binaries/auth directories via a local `compose.override.yaml` (git-ignored).
 
 ### Service Control (supervisord)
@@ -109,7 +115,7 @@ compatibility symlink):
 - `scheduler`: checks pause flags and quota slots, syncs upstream, claims problems, spawns workers.
 - `resumer`: restarts crashed tasks, resumes `PAUSED_QUOTA` / `PAUSED_MANUAL` tasks, retries pending submissions.
 - `pr-tracker`: polls submitted PRs and runs hooks on merge/close.
-- `pr-rework`: detects rejected PRs, summarizes feedback, and spawns rework tasks (see Section 4.1).
+- `pr-rework`: detects rejected PRs, summarizes feedback (via the managed `rework` role with heuristic fallback), and spawns rework tasks (see Section 4.1).
 - `control`: serves signed Redis Streams RPC requests for the Dashboard / Terminal clients (see Section 4.2).
 - `archiver`: consumes `tlmc:archive:queue` and builds the full-text `agent_steps` index.
 
@@ -125,166 +131,203 @@ docker compose exec app supervisorctl -c docker/supervisord.conf restart tlmc:*
 
 ---
 
-## 3. Advanced: Multi-Account Pool
+## 3. Unified 4-Layer AI Routing, 6-Rate Costing & GitHub Pool
 
-> **Compliance Notice:** Before pooling multiple accounts for any third-party service (`agy`,
-> `claude_sub`, `codex_sub`, `zai`, `minimax`, `openai_compat`, `anthropic_compat`, `gemini_api`, `github`),
-> verify that your usage complies with that provider's Terms of Service.
-> This feature is strictly optional: when the `tlmc.accounts` table is empty, `tlmc` runs in
-> single-account mode.
+> **Compliance Notice:** Before pooling accounts for any third-party service (`agy`, `claude_sub`,
+> `codex_sub`, `zai_sub`, `minimax_sub`, metered API providers, or GitHub), verify that your usage
+> complies with that provider's Terms of Service.
 
-`tlmc` decouples **Coding Agents** (`zcode`, `opencode`, `mcode`, `agy`, `claudecode`, `codex`) from
-**Account Providers** (9 providers):
+All AI routing entities and credentials live in **PostgreSQL** (`tlmc` schema, hot-reloaded across all
+daemons via Redis generation stamp `tlmc:routing:gen`), while `config.json` holds only static system
+knobs. All worker, triage, and PR rework invocations run through the unified managed `AccountPool`
+(legacy single-account fallback has been retired; existing host logins can be onboarded in one step
+with `tlmc account import-ambient`).
 
-- **Proprietary official-subscription providers (strict 1:1 CLI binding, API keys forbidden):**
-  - `agy` → `agy` CLI only (Google OAuth)
-  - `claude_sub` → `claudecode` CLI only (official OAuth / setup-token)
-  - `codex_sub` → `codex` CLI only (ChatGPT OAuth)
-- **Open / shared providers (usable across `zcode`, `opencode`, `mcode` when backed by an API key):**
-  - `zai`, `minimax` (pure OAuth stays bound to `zcode`/`mcode`; API key accounts are shared across open CLIs)
-  - `openai_compat`, `anthropic_compat`, `gemini_api` (shared across `zcode`, `opencode`, `mcode` via per-run `0600` temporary overlays)
-- **Repository provider:** `github` (`sync` / `submit`).
+### 3.1 Four-Layer AI Domain Model + Dedicated GitHub Pool
 
-All pooled credentials are encrypted at rest in PostgreSQL using AES-256-GCM (master key in
-`TLMC_ACCOUNT_MASTER_KEY` or `SK/sk.json:account_master_key`) and materialized into per-account
-`0700` sandboxes under `$TLMC_VAR_DIR/accounts/<provider>/<account_id>/home/`.
+1. **Layer 1 — Providers & Model Catalog (`tlmc.providers`, `tlmc.provider_models`):**
+   - **5 built-in subscription providers (`kind = "subscription"`, non-deletable):**
+     - `agy` → `agy` CLI only (`cli_oauth`)
+     - `claude_sub` → `claudecode` CLI only (`cli_oauth` / `setup-token`)
+     - `codex_sub` → `codex` CLI only (`cli_oauth`)
+     - `zai_sub` → `cli_oauth` (`zcode` only) or `coding_plan_key` (shared across `zcode`, `opencode`, `mcode`, with `5h`/`weekly` quota monitoring enforced)
+     - `minimax_sub` → `cli_oauth` (`mcode` only) or `coding_plan_key` (shared across `mcode`, `zcode`, `opencode`)
+   - **Custom & preset metered API providers (`kind = "metered_api"`):**
+     - Create any number of named providers with protocols `openai_chat`, `openai_responses`, `anthropic_messages`, or `gemini`, or instantiate from 9 built-in presets: `deepseek`, `openrouter`, `zai_api_global`, `zai_api_cn`, `minimax_api_global`, `minimax_api_cn`, `openai`, `anthropic`, `gemini`.
+     - Shared across open Coding Agents (`zcode`, `opencode`, `mcode`) via per-run `0600` temporary config overlays.
+     - Each `(provider_id, model_id)` stores **6 per-model USD rates** ($ / 1M tokens): `input`, `output`, `cache_hit`, `cache_miss`, `cache_write_30m`, and `cache_write_12h`. Explicit `0.0` means free ($0.00); `NULL` falls back (`miss -> input -> 0`, `hit -> miss`, `write_12h -> miss`, `write_30m -> write_12h`). Unclassified cache-write tokens default to the `12h` bucket.
+2. **Layer 2 — Inference Accounts (`tlmc.accounts`):**
+   - Encrypted at rest with AES-256-GCM (`TLMC_ACCOUNT_MASTER_KEY` or `SK/sk.json:account_master_key`).
+   - `cli_oauth` accounts materialize persistent `0700` sandboxes under `$TLMC_VAR_DIR/accounts/<provider>/<account_id>[/<coding_agent>]/home/`; `api_key` / `coding_plan_key` accounts use ephemeral per-run `0600` overlays.
+   - Subscription accounts enforce `5h`/`weekly` quota reserve floors and optional daily/weekly token caps; metered API accounts enforce optional `daily_budget_usd` / `weekly_budget_usd` caps via `SUM(agent_runs.cost_usd)`.
+3. **Layer 3 — Agent Profiles (`tlmc.agent_profiles`, `tlmc.profile_accounts`):**
+   - Reusable `(coding_agent, provider_id, model_id, thinking_effort)` presets with optional account subset pinning (`--accounts`). Saving a profile automatically registers `(provider_id, model_id)` into `tlmc.provider_models`.
+4. **Layer 4 — Role Routes (`tlmc.role_routes`, `tlmc.role_route_steps`):**
+   - Ordered Primary + Fallback profile chains for `triage`, `prover`, `reviewer`, and `rework` (default `follow_role = "triage"`), plus `selection_policy`, `weekly_min`, `five_hour_min`, and `timeout_hours`.
+5. **Dedicated GitHub Pool (`tlmc.github_accounts`):**
+   - Encrypted GitHub PATs with explicit `can_sync` / `can_submit` flags, `github_id`, `fork_repo`, and hourly API rate-limit tracking.
 
-### 3.1 Onboarding Accounts
+### 3.2 Providers, Model Discovery & 6-Rate Pricing (`tlmc provider`)
 
-Import existing logins from the current `$HOME` and `SK/sk.json`:
+```bash
+# List built-in subscription and custom metered API providers
+tlmc provider list
+tlmc provider show deepseek
+
+# Add a metered API provider from a preset or custom endpoint
+tlmc provider add --preset deepseek
+tlmc provider add my-gw --protocol openai_chat --base-url https://gw.example.com/v1 --header X-Title=TLMC
+
+# Discover models from upstream /models and save into provider_models
+tlmc provider models deepseek --discover --account ds-1
+
+# Set 6-rate USD pricing per 1M tokens (explicit 0.0 = free; omit to fall back)
+tlmc provider set-model deepseek deepseek-reasoner \
+  --input-price 0.55 --output-price 2.19 \
+  --cache-hit-price 0.14 --cache-miss-price 0.55 \
+  --cache-write-30m-price 0.0 --cache-write-12h-price 0.0
+
+tlmc provider edit my-gw --disabled
+tlmc provider remove-model my-gw old-model
+tlmc provider remove my-gw
+```
+
+### 3.3 Onboarding & Managing Inference Accounts (`tlmc account`)
+
+Import existing local CLI logins (`~/.zcode`, `~/.gemini`, `~/.codex`, `~/.claude`, `~/.minimax`) and `SK/sk.json` tokens in one command:
 
 ```bash
 tlmc account import-ambient
 ```
 
-Or authenticate a new account in an isolated `0700` sandbox (supports headless SSH):
+Interactively authenticate a subscription CLI account in an isolated `0700` sandbox (supports headless SSH):
 
 ```bash
-# Z.ai (OAuth for zcode, or API key shared across zcode/opencode/mcode)
-tlmc account login zai --name zai-1 --roles triage,prover --priority 20
-printf '%s\n' "$ZAI_API_KEY" | tlmc account login zai --name zai-api-1 --api-key-stdin --models glm-5,glm-4.5
-
-# MiniMax (OAuth for mcode, or API key shared across zcode/opencode/mcode)
-tlmc account login minimax --name minimax-1 --roles triage,prover,reviewer --priority 20
-printf '%s\n' "$MINIMAX_API_KEY" | tlmc account login minimax --name minimax-api-1 --api-key-stdin
-
-# Proprietary official subscriptions (OAuth / setup-token only; API keys are rejected)
-tlmc account login agy --name agy-1 --roles reviewer --priority 20
-tlmc account login codex_sub --name codex-1 --roles triage,prover,reviewer --priority 10
-tlmc account login claude_sub --name claude-1 --roles triage,prover,reviewer --priority 20
-
-# Open third-party API providers (shared across zcode, opencode, mcode)
-printf '%s\n' "$OPENAI_API_KEY" | tlmc account login openai_compat --name oai-1 --base-url https://api.openai.com/v1 --models gpt-5.4,o3 --api-key-stdin
-printf '%s\n' "$ANTHROPIC_API_KEY" | tlmc account login anthropic_compat --name anth-1 --base-url https://api.anthropic.com --models claude-opus-4-6 --api-key-stdin
-printf '%s\n' "$GEMINI_API_KEY" | tlmc account login gemini_api --name gem-1 --models gemini-2.5-pro --api-key-stdin
-
-# GitHub (sync-only by default unless --fork-repo is provided)
-tlmc account login github --name gh-sync --github-id <your-id> --roles sync
-tlmc account login github --name gh-submit --github-id <your-id> --fork-repo <owner/repo> --roles sync,submit
+tlmc account login zai_sub --name zai-1 --region global --priority 20
+tlmc account login minimax_sub --name mm-1 --region global --priority 20
+tlmc account login agy --name agy-1 --priority 20
+tlmc account login codex_sub --name codex-1 --priority 10
+tlmc account login claude_sub --name claude-1 --priority 20
 ```
 
-### 3.2 Day-to-Day Commands
+Non-interactively add a metered API key, Coding Plan key, or Claude `setup-token`:
+
+```bash
+# Metered API key (after creating provider via `tlmc provider add`)
+printf '%s\n' "$DEEPSEEK_API_KEY" | tlmc account add ds-1 --provider deepseek --api-key-stdin --daily-budget-usd 10.0
+
+# Z.ai / MiniMax Coding Plan key (shared across zcode, opencode, mcode with 5h/weekly quota checks)
+printf '%s\n' "$ZAI_CODING_KEY" | tlmc account add zai-plan-1 --provider zai_sub --coding-plan-key-stdin --region global
+
+# Claude subscription setup-token
+tlmc account add claude-2 --provider claude_sub --oauth-token "$CLAUDE_SETUP_TOKEN"
+```
+
+Day-to-day inference account operations:
 
 ```bash
 tlmc account list
-tlmc account list --provider codex --role prover
+tlmc account list --provider codex_sub --status active
 tlmc account show codex-1
+tlmc account test ds-1
 tlmc quota
 tlmc account refresh --all
-tlmc account set-limits codex-1 --priority 10 --max-concurrent 3 --daily-tokens 20000000
-tlmc account set-limits codex-1 --daily-tokens -1   # pass -1 to clear a limit
+tlmc account edit codex-1 --priority 10 --max-concurrent 3 --daily-tokens 20000000
+tlmc account edit ds-1 --daily-budget-usd 25.0 --weekly-budget-usd 100.0
+tlmc account edit codex-1 --daily-tokens -1   # pass -1 to clear a numeric limit/budget
 tlmc account disable codex-1 --reason "maintenance"
 tlmc account enable codex-1
 tlmc account remove codex-1 --purge-sandbox
 ```
 
-### 3.3 Sticky Prover Binding & Rebinding
+### 3.4 Agent Profiles & Role Routing (`tlmc profile`, `tlmc role`)
 
-- **Prover stickiness:** Once a task binds to a prover account (`tasks.prover_account_id`), later rounds
-  and `PAUSED_QUOTA` resumes reuse that account to preserve CLI session context.
-- **Distinct reviewer provider:** With `review.require_distinct_provider: true` (default), reviewers
-  exclude the prover's provider and fail over immediately on 429/quota exhaustion.
-- **Manual rebind** (clears CLI session ID while keeping all files in `var/runs/`):
-  ```bash
-  tlmc task rebind-account <task_id> --account codex-1
-  tlmc task rebind-account <task_id> --auto
-  ```
-
-### 3.4 Cross-Machine Encrypted Bundles
-
-Export accounts on a workstation with a browser and import them on a headless host using PBKDF2-SHA256 + AES-256-GCM (`0600`):
-
-```bash
-tlmc account export-bundle /tmp/accounts.tlmc-bundle
-tlmc account import-bundle /tmp/accounts.tlmc-bundle --overwrite
-```
-
-### 3.5 Selection Policies & Configuration
-
-Supported `selection_policy` values (defined in `src/tlmc/config.py`):
-
-- `earliest_reset_balanced` (default): balances quota utilization favoring windows that reset sooner.
-- `most_headroom`: prefers the account with the highest remaining quota headroom.
+Supported `selection_policy` values:
+- `earliest_reset_balanced` (default): balances utilization favoring quota windows that reset sooner.
+- `most_headroom`: prefers the account with the highest remaining headroom.
 - `priority_drain`: drains lower-`priority` (higher precedence) accounts first.
 
-Example `config.json` excerpt using decoupled `agent_profiles`:
+```bash
+# Create / edit / rename reusable profiles
+tlmc profile list
+tlmc profile add zcode-ds-r1 --agent zcode --provider deepseek --model deepseek-reasoner --effort high
+tlmc profile add codex-gpt54 --agent codex --provider codex_sub --model gpt-5.4 --effort high
+tlmc profile edit zcode-ds-r1 --accounts ds-1,ds-2
+tlmc profile rename zcode-ds-r1 zcode-deepseek-r1
+tlmc profile remove old-profile
 
-```json
-{
-  "agent_profiles": {
-    "prover_zai": {
-      "coding_agent": "zcode",
-      "account_provider": "zai",
-      "model": "glm-5",
-      "thinking_effort": "max"
-    },
-    "prover_codex": {
-      "coding_agent": "codex",
-      "account_provider": "codex_sub",
-      "model": "gpt-5.4",
-      "thinking_effort": "high"
-    },
-    "reviewer_agy": {
-      "coding_agent": "agy",
-      "account_provider": "agy",
-      "model": "gemini-3.1-pro-high",
-      "disable_thinking_effort": true
-    }
-  },
-  "prover": {
-    "profile": "prover_zai",
-    "selection_policy": "earliest_reset_balanced",
-    "fallbacks": [
-      { "cli": "codex", "model": "gpt-5.4", "effort": "high" }
-    ]
-  },
-  "reviewer": {
-    "cli": "agy",
-    "model": "gemini-4-carbon-high",
-    "selection_policy": "most_headroom",
-    "fallbacks": [
-      { "cli": "codex", "model": "gpt-5.4", "effort": "high" }
-    ]
-  },
-  "review": {
-    "mode": "layered_with_prior",
-    "max_rounds": 30,
-    "require_distinct_provider": true
-  },
-  "accounts": {
-    "selection_policy": "earliest_reset_balanced",
-    "refresh_interval_seconds": 300,
-    "refresh_lead_seconds": 900,
-    "rate_limit_cooldown_seconds": 300,
-    "rate_limit_max_cooldown_seconds": 3600,
-    "github_min_remaining": 0.05
-  }
-}
+# Configure ordered Primary + Fallback chains per role (triage, prover, reviewer, rework)
+tlmc role list
+tlmc role set prover --primary zcode-glm-max --fallbacks zcode-deepseek-r1,codex-gpt54 \
+  --policy earliest_reset_balanced --weekly-min 0.05 --five-hour-min 0.10 --timeout-hours 48
+tlmc role set reviewer --primary agy-carbon-high --fallbacks codex-gpt54 --policy most_headroom
+tlmc role set rework --follow triage
 ```
 
-### 3.6 Troubleshooting
+### 3.5 Dedicated GitHub Accounts (`tlmc github`)
 
-- **`needs_reauth` status:** Re-run `tlmc account login <provider> --name <existing-name>` to overwrite credentials and restore `active` status.
+```bash
+# Sync-only token
+printf '%s\n' "$GH_SYNC_PAT" | tlmc github add gh-sync --github-id <your-id> --sync --no-submit --token-stdin
+
+# Sync + PR submit token (requires --fork)
+printf '%s\n' "$GH_SUBMIT_PAT" | tlmc github add gh-main \
+  --github-id <your-id> --fork <your-id>/The-Last-Math-Competition \
+  --sync --submit --token-stdin
+
+tlmc github list
+tlmc github test gh-main
+tlmc github edit gh-main --priority 10
+tlmc github disable gh-main --reason "rotating PAT"
+tlmc github enable gh-main
+tlmc github remove gh-sync
+```
+
+### 3.6 Soft Session Affinity & Optional Task Debug Pinning
+
+- **Soft session affinity:** On every proving round, the worker resolves the latest `RoleRoute("prover")`.
+  If the task's `affinity_account_id` still matches the active profile's `(provider_id, coding_agent)` and
+  is healthy, it resumes the existing CLI session (`--resume`). If the account hits quota/cooldown or you
+  change the route/profile, the worker automatically starts a fresh CLI session on the next healthy account
+  or fallback profile using the existing workspace files — no manual reset required.
+- **Reviewer independence:** Controlled by `config.json` → `review.independence`:
+  - `"distinct_provider"` (default): excludes the prover's `provider_id`.
+  - `"distinct_model"`: allows the same aggregator provider (e.g. `openrouter`) as long as `model_id` differs.
+  - `"none"`: disables independence filtering (for single-provider testing).
+- **Operator debug pin** (pins an unfinished, non-running task to a specific profile and optional account):
+  ```bash
+  tlmc task pin <task_id> --profile codex-gpt54 --account codex-1
+  tlmc task unpin <task_id>
+  ```
+
+### 3.7 Portable Routing Bundles (`tlmc routing`)
+
+Export and import unified routing topology (v2 JSON format). By default secrets are redacted (safe for Git);
+pass `--with-encrypted-secrets` on the CLI to include AES-256-GCM encrypted `accounts` and `github_accounts`
+for cross-machine migration (written with mode `0600`, requiring the same `account_master_key`):
+
+```bash
+# Redacted topology backup (providers, models & 6-rate pricing, profiles, role routes)
+tlmc routing export -o routing-topology.json
+tlmc routing import -i routing-topology.json --overwrite
+
+# Full cross-host backup including encrypted accounts & GitHub PATs (CLI-only)
+tlmc routing export -o /tmp/full-routing.json --with-encrypted-secrets
+tlmc routing import -i /tmp/full-routing.json --overwrite
+```
+
+### 3.8 Slimmed `config.json` & Automatic Legacy Migration
+
+`config.json` now contains only static daemon/system knobs (`max_parallel`, `adaptive_concurrency`, `pause`,
+`dry_run`, `upstream_repo`, `triage.batch_size`, `review.*`, `lean.*`, `submit.*`, `pr_tracker.*`,
+`rework.*`, `accounts.*` timers, `control.*`, `resumer.*`, `isolation.*` — see `config.example.json`).
+Running `tlmc db upgrade` automatically migrates legacy `config.json` routing keys into PostgreSQL, saves
+a backup at `config.json.pre-v2.bak`, and rewrites the slimmed `config.json`.
+
+### 3.9 Troubleshooting
+
+- **`needs_reauth` status:** Re-run `tlmc account login <provider_id> --name <existing-name>` (for OAuth) or `tlmc account edit <name> --api-key ...` / `tlmc account enable <name>` to restore `active` status.
+- **Tasks immediately entering `PAUSED_QUOTA` on fresh install:** Confirm at least one active inference account exists for the active `prover`/`reviewer` profiles (`tlmc quota` and `tlmc role list`).
 - **Z.ai reset endpoint:** Never call `POST /api/v1/coding-plan/reset/status` manually; it consumes a limited reset allowance.
 
 ---
@@ -295,8 +338,9 @@ Example `config.json` excerpt using decoupled `agent_profiles`:
 
 `pr-rework` runs alongside `pr-tracker` under supervisord. It detects rejected PRs (configured via `rework.detect`:
 `closed`, `changes_requested`, or `both`), collects PR comments/reviews/inline comments/failed CI logs, summarizes
-actionable reasons (AI summarizer with heuristic fallback; unknown reasons are marked `reason_unknown` for manual
-review), and spawns a new rework task through the standard prover → checks → reviewer pipeline.
+actionable reasons (via the managed `rework` role in `tlmc.role_routes`, which follows `triage` by default, with
+deterministic `HeuristicSummarizer` fallback; unknown reasons are marked `reason_unknown` for manual review), and
+spawns a new rework task through the standard prover → checks → reviewer pipeline.
 
 - **Submission limits:** Global default `rework.max_submissions_per_problem` (default `10`, first submission included)
   plus optional per-problem overrides (`problems.rework_max_submissions`). Once reached, the problem transitions to

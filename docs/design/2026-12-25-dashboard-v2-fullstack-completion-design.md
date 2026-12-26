@@ -1,5 +1,11 @@
 # TLMC AutoSolver Dashboard v2 — Full-Stack Gap Completion & Control Plane Design
 
+[中文版](./2026-12-25-dashboard-v2-fullstack-completion-design.zh-CN.md)
+
+> **Note:** Account/config management views described here were subsequently evolved into the 4-tab
+> `AI & Routing` workbench, dedicated `GitHub` view, and slimmed `Config` center in
+> [2026-12-26-unified-ai-routing-and-account-design.md](./2026-12-26-unified-ai-routing-and-account-design.md).
+
 - **Date**: 2026-12-25
 - **Status**: Approved design specification (ready for staged implementation)
 - **Scope**: Cross-repository completion across `The-Last-Math-Competition-AutoSolver` (`tlmc` control channel & services), `The-Last-Math-Competition-AutoSolver-Dashboard-Server` (Django auth/session/audit & Redis RPC facade), and `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend` (React SPA)

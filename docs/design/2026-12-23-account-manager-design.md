@@ -1,8 +1,14 @@
 # TLMC AutoSolver — Multi-Account & Quota Manager Design Spec
 
+[中文版](./2026-12-23-account-manager-design.zh-CN.md)
+
+> **Superseded:** This specification has been superseded by
+> [2026-12-26-unified-ai-routing-and-account-design.md](./2026-12-26-unified-ai-routing-and-account-design.md)
+> (4-layer PostgreSQL AI routing, 6-rate model pricing, soft session affinity, and dedicated `tlmc.github_accounts`).
+
 - **Date:** 2026-12-23
-- **Status:** Drafted after design review (sections 1–4 approved), pending written-spec review
-- **Depends on:** `docs/superpowers/specs/2026-12-22-tlmc-autosolver-design.md`
+- **Status:** Superseded (historical reference)
+- **Depends on:** `docs/design/2026-12-22-tlmc-autosolver-design.md`
 - **Scope:** An in-process + background-supervised **Account Manager** subsystem inside `tlmc`
   that manages multi-account credentials, OAuth / refresh-token lifecycles, isolated per-account
   CLI runtime sandboxes, and multi-dimensional quota / concurrency / rate-limit governance across

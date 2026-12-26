@@ -1,7 +1,13 @@
 # Decoupling CodingAgent from Account & Native Thinking Effort — Design Spec
 
+[中文版](./2026-12-26-decouple-coding-agent-and-account-design.zh-CN.md)
+
+> **Superseded:** This interim specification has been superseded by
+> [2026-12-26-unified-ai-routing-and-account-design.md](./2026-12-26-unified-ai-routing-and-account-design.md)
+> (which moved `agent_profiles` and role routes from `config.json` into PostgreSQL and separated `tlmc.providers` and `tlmc.github_accounts`).
+
 - **Date:** 2026-12-26
-- **Status:** Approved (Approach A: Two-Layer Decoupling + Per-Invocation 0600 Overlay)
+- **Status:** Superseded (historical reference)
 - **Scope:** Full-stack across `The-Last-Math-Competition-AutoSolver`, `The-Last-Math-Competition-AutoSolver-Dashboard-Server`, `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend`, and `The-Last-Math-Competition-AutoSolver-Terminal`.
 
 ---

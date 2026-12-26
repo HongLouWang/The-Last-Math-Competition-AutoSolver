@@ -1,5 +1,12 @@
 # Dashboard control plane and PR rework service — design
 
+[中文版](./2026-12-23-dashboard-control-and-pr-rework-design.zh-CN.md)
+
+> **Note:** The Redis Streams control-channel protocol (`tlmc:ctl:*`) and PR rework service defined here
+> remain foundational; AI routing RPCs, `config.json` keys, and Dashboard UI views were expanded in
+> [2026-12-25-dashboard-v2-fullstack-completion-design.md](./2026-12-25-dashboard-v2-fullstack-completion-design.md)
+> and [2026-12-26-unified-ai-routing-and-account-design.md](./2026-12-26-unified-ai-routing-and-account-design.md).
+
 Status: approved in discussion (2026-12-23); **revision 2**: the solver exposes no HTTP server, the Dashboard talks to it over a Redis control channel (see §2 and §10). No code has been written.
 
 ## 1. Goals

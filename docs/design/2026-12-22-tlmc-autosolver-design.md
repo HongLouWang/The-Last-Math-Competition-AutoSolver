@@ -1,5 +1,11 @@
 # TLMC AutoSolver — Design Spec
 
+[中文版](./2026-12-22-tlmc-autosolver-design.zh-CN.md)
+
+> **Historical Note:** This is the v1 core pipeline specification. Multi-account governance, AI routing,
+> `config.json` layout, and GitHub credential pooling have since evolved in
+> [2026-12-26-unified-ai-routing-and-account-design.md](./2026-12-26-unified-ai-routing-and-account-design.md).
+
 - **Date:** 2026-12-22
 - **Status:** Approved in design review (sections 1–4), pending written-spec review
 - **Scope:** An autonomous pipeline that picks open conjectures from

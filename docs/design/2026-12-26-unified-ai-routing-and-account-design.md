@@ -1,7 +1,9 @@
 # TLMC AutoSolver — Unified AI Routing, Provider/Model Catalog, and Account Governance Design Spec
 
+[中文版](./2026-12-26-unified-ai-routing-and-account-design.zh-CN.md)
+
 - **Date:** 2026-12-26
-- **Status:** Approved Design Specification (ready for implementation planning)
+- **Status:** Implemented (Stages 1–4 landed across AutoSolver, Dashboard-Server, Frontend, and Terminal)
 - **Evolves / Supersedes:**
   - `docs/design/2026-12-23-account-manager-design.md`
   - `docs/design/2026-12-26-decouple-coding-agent-and-account-design.md`
@@ -17,7 +19,7 @@
 
 ### 1.1 Root Causes of Current Complexity
 
-Auditing the existing implementation across `src/tlmc/`, `Dashboard-Server-Frontend`, and `Terminal` identified six structural root causes behind configuration and operational friction:
+Auditing the existing implementation across `src/tlmc/`, `Dashboard-Server-Frontend`, and `Terminal` identified seven structural root causes behind configuration and operational friction:
 
 | # | Symptom / Pain Point | Root Cause in Current Codebase | Architectural Resolution |
 |---|---|---|---|
@@ -364,7 +366,7 @@ For a `ProviderModel` row with nullable rates `(p_in, p_out, p_hit, p_miss, p_w3
 
 ### 5.2 Streamlined Account Admission Pipeline
 
-Given `role` (`triage` \| `prover` \| `reviewer` \| `rework`), `RoutingEngine.acquire(role, ...)`:
+Given `role` (`triage` \| `prover` \| `reviewer` \| `rework`), `AccountPool.acquire_agent(role, ...)`:
 
 1. **Resolve Role Route:** Load `role_routes[role]`. If `follow_role` is set (e.g., `rework -> triage`), resolve the profile steps and `(weekly_min, five_hour_min, selection_policy)` from the target role while keeping `role`'s own `enabled` and `timeout_hours`.
 2. **Apply Explicit Task Debug Pin (if set on `Task`):**
@@ -540,8 +542,8 @@ tlmc role set <role> --primary <profile> [--fallbacks p2,p3] [--follow <role>] \
 tlmc github list | add <name> --github-id <user> [--fork <owner/repo>] [--sync/--no-sync] [--submit/--no-submit]
 tlmc github edit <name> [...] | test [<name>] | enable <name> | disable <name> | remove <name>
 
-tlmc routing export -o routing.json [--with-encrypted-secrets]
-tlmc routing import -i routing.json [--overwrite]
+tlmc routing export [-o routing.json] [--with-encrypted-secrets]
+tlmc routing import -i routing.json [--overwrite] [--allow-secrets/--no-allow-secrets]
 
 tlmc task pin <task_id> --profile <name> [--account <name>]
 tlmc task unpin <task_id>
@@ -609,7 +611,7 @@ Both `Dashboard-Server-Frontend` (`AppShell.tsx`) and `Terminal` (`shell.py`) ad
 
 - **Fresh Install:** `alembic upgrade head` seeds the 5 built-in subscription providers, default model catalog, default profiles (`zcode-glm-low`, `zcode-glm-max`, `agy-carbon-high`), and default 4 `role_routes`. Running `tlmc init --github-id <id>` or `tlmc account import-ambient` imports host CLI sessions (`~/.zcode`, `~/.gemini`, `~/.codex`, `~/.minimax`, `~/.claude`) and `SK/sk.json` tokens directly into `tlmc.accounts` and `tlmc.github_accounts`.
 - **Dual-Mode Export/Import (`tlmc routing export` / `import`):**
-  - Default (`--redact-secrets` / Web UI export): Exports portable JSON containing `providers`, `provider_models` (with all 6 pricing columns), `agent_profiles`, and `role_routes` — safe to commit to Git or share across environments.
+  - Default (redacted / Web UI export): Exports portable JSON containing `providers`, `provider_models` (with all 6 pricing columns), `agent_profiles`, and `role_routes` — safe to commit to Git or share across environments.
   - `--with-encrypted-secrets` (CLI-only): Includes `accounts` and `github_accounts` with AES-256-GCM encrypted credential envelopes for full cross-machine disaster recovery / migration.
 
 ### 8.3 Staged Full-Stack Implementation Sequence

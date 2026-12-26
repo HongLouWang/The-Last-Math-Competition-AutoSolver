@@ -42,7 +42,7 @@ Upstream Mirror ──▶ Scheduler ──▶ Worker (按任务隔离)
 
 关键设计决策：
 - **AI 评审前的确定性门禁**：本地直接拦截 `sorry`、`admit`、`native_decide`、自定义 `axiom`、`unsafe`、`implemented_by`、`extern`、`opaque`、构建失败、额外公理或 LaTeX 编译错误，不消耗评审模型额度。
-- **独立评审沙箱**：`var/reviews/<task>/round-<n>/` 物理剥离 Prover 记忆、会话记录、`result.json` 与 `tlmc ctx`，且默认强制使用与 Prover 不同的模型提供商（`review.require_distinct_provider: true`）。
+- **独立评审沙箱**：`var/reviews/<task>/round-<n>/` 物理剥离 Prover 记忆、会话记录、`result.json` 与 `tlmc ctx`，且默认强制使用与 Prover 不同的模型提供商（`review.independence: "distinct_provider"`）。
 - **崩溃可恢复状态机**：持久化状态存放在 PostgreSQL（通过 Alembic 管理 `tlmc` schema）；心跳、锁、构建信号量与账号租约存放在 Redis。
 
 ---
@@ -87,7 +87,7 @@ python3.12 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
 # 生成安全默认配置 config.json、SK/sk.json (0600) 与 var/ 目录
-.venv/bin/tlmc init --github-id your-github-id
+.venv/bin/tlmc init
 
 # 修改 SK/sk.json 或通过环境变量注入数据库连接（优先级高于 SK/sk.json）
 export TLMC_PG_URL="postgresql://tlmc:tlmc@127.0.0.1:5432/tlmc"
@@ -102,20 +102,43 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 ## 接入真实猜想运行
 
-1. Fork [RSI-Labs/The-Last-Math-Competition](https://github.com/RSI-Labs/The-Last-Math-Competition)，在 `config.json` 中填写 `github_id` 与 `fork_repo`。
-2. 在 `SK/sk.json`（权限 `0600`，已被 git 忽略）或环境变量（`TLMC_PG_URL`、`TLMC_REDIS_URL`、`TLMC_GITHUB_TOKEN`、`TLMC_ZAI_OAUTH_TOKEN`、`TLMC_ACCOUNT_MASTER_KEY`、`TLMC_CONTROL_HMAC_KEY`）中配置凭据。环境变量优先级始终高于 `SK/sk.json`。
-3. 安装并登录 `config.json` 中配置的 Agent CLI（`zcode`、`agy`、`codex`、`opencode`、`mcode` 和/或 `claudecode`），运行 `tlmc doctor` 确认就绪。
-4. 同步上游猜想并查看状态：
+1. 在 GitHub 上 Fork [RSI-Labs/The-Last-Math-Competition](https://github.com/RSI-Labs/The-Last-Math-Competition)。
+2. 在 `SK/sk.json`（权限 `0600`，已被 git 忽略）或环境变量（`TLMC_PG_URL`、`TLMC_REDIS_URL`、`TLMC_ACCOUNT_MASTER_KEY`、`TLMC_CONTROL_HMAC_KEY`）中配置基础设施连接与主密钥。环境变量优先级始终高于 `SK/sk.json`。
+3. 执行数据库迁移（同时幂等灌入 5 个内置订阅 Provider、默认模型目录、默认 Profile 与角色路由）：
+   ```bash
+   tlmc db upgrade
+   ```
+4. 安装需要使用的 Agent CLI（`zcode`、`opencode`、`mcode`、`agy`、`claudecode` 和/或 `codex`），并将推理账号与 GitHub 提交账号录入 PostgreSQL（凭据使用 AES-256-GCM 加密存储）：
+   ```bash
+   # 导入当前宿主环境已有的 CLI 登录态与 SK/sk.json 令牌，或直接登录/录入账号：
+   tlmc account import-ambient
+   tlmc account login zai_sub --name zai-1
+   tlmc account login agy --name agy-1
+
+   # 可选：添加按量计费 API 供应商（如 deepseek、openrouter、openai、anthropic、gemini）
+   tlmc provider add --preset deepseek
+   printf '%s\n' "$DEEPSEEK_API_KEY" | tlmc account add ds-1 --provider deepseek --api-key-stdin
+
+   # 注册用于上游同步与 PR 提交的 GitHub 账号：
+   printf '%s\n' "$GITHUB_PAT" | tlmc github add gh-main \
+     --github-id <your-github-id> --fork <your-github-id>/The-Last-Math-Competition \
+     --sync --submit --token-stdin
+
+   # 查看角色路由并体检环境：
+   tlmc role list
+   tlmc doctor
+   ```
+5. 同步上游猜想并查看状态：
    ```bash
    tlmc sync
    tlmc status
    ```
-5. 启动后台服务（安全锁机制：除非 `var/autostart` 文件存在，否则后台守护进程不会自动启动）：
+6. 启动后台服务（安全锁机制：除非 `var/autostart` 文件存在，否则后台守护进程不会自动启动）：
    ```bash
    touch var/autostart
    docker compose up -d
    ```
-6. 任务到达 `READY_TO_SUBMIT` 后，检查 `var/runs/<problem>/<task>/submission/` 中的 Lean 证明与 `report.pdf`，确认无误后手动批准提交：
+7. 任务到达 `READY_TO_SUBMIT` 后，检查 `var/runs/<problem>/<task>/submission/` 中的 Lean 证明与 `report.pdf`，确认无误后手动批准提交：
    ```bash
    tlmc task show <task_id>
    tlmc submit <task_id>
@@ -135,10 +158,10 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 ## 进阶文档
 
-- [运维与多账号管理手册](docs/operations.zh-CN.md)（[English](docs/operations.md)）— Docker 部署拓扑、supervisord 控制、环境变量、PR 返工、Redis 控制通道及可选多账号池。
+- [运维与统一 AI 路由手册](docs/operations.zh-CN.md)（[English](docs/operations.md)）— Docker 部署拓扑、supervisord 控制、环境变量、4 层 AI 路由（`provider`/`account`/`profile`/`role`）、6 项模型计费、GitHub 凭证池、PR 返工与 Redis 控制通道。
 - [威胁模型与安全边界](docs/threat-model.zh-CN.md)（[English](docs/threat-model.md)）— 提示词注入防线、沙箱隔离与提交门禁。
-- [架构设计文档 (English)](docs/design/) — 核心流水线、多账号管理、PR 返工与 Dashboard v2 设计规格。
-- [开发者与 Agent 指南 (English)](AGENTS.md) — 仓库约定、进程布局与测试命令。
+- [架构设计文档索引](docs/design/README.zh-CN.md)（[English](docs/design/README.md)）— 核心流水线、统一 4 层 AI 路由与 6 项计费规范、PR 返工与 Dashboard v2 设计文档。
+- [开发者与 Agent 指南](AGENTS.zh-CN.md)（[English](AGENTS.md)）— 仓库约定、进程布局、数据库表结构与测试命令。
 
 ---
 
