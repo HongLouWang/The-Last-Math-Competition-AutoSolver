@@ -1,0 +1,318 @@
+"""Tests for live AgentRun creation in worker and read-only live trace in ctx.runs/ctx.steps."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.schema import CreateIndex, CreateTable
+
+from tlmc.agents.base import AgentRequest, AgentResult
+from tlmc.archiver.service import ArchiveRoots
+from tlmc.config import load_settings, repo_root
+from tlmc.control import register_all
+from tlmc.control.registry import ACTIONS
+from tlmc.db.models import AgentRun, Base, Problem, Task
+from tlmc.db.session import session_scope, utcnow
+from tlmc.states import LocalStatus, TaskState
+from tlmc.worker import Worker, WorkerDeps
+
+_NON_STEP_TABLES = [t for t in Base.metadata.sorted_tables if t.name != "agent_steps"]
+
+
+@pytest.fixture
+def live_env(tmp_path: Path):
+    register_all()
+    engine = create_engine("sqlite:///:memory:", execution_options={"schema_translate_map": {"tlmc": None}})
+    with engine.begin() as conn:
+        for table in _NON_STEP_TABLES:
+            ddl = (
+                str(CreateTable(table).compile(engine))
+                .replace("::jsonb", "")
+                .replace("tlmc.", "")
+                .replace("id BIGINT NOT NULL", "id INTEGER NOT NULL")
+            )
+            conn.exec_driver_sql(ddl)
+            for idx in table.indexes:
+                idx_ddl = str(CreateIndex(idx).compile(engine)).replace("tlmc.", "")
+                conn.exec_driver_sql(idx_ddl)
+        conn.exec_driver_sql(
+            """
+            CREATE TABLE agent_steps (
+                id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                agent_run_id INTEGER NOT NULL REFERENCES agent_runs(id),
+                step_idx INTEGER NOT NULL,
+                kind VARCHAR(16) NOT NULL,
+                content TEXT NOT NULL,
+                ts DATETIME,
+                tsv TEXT
+            )
+            """
+        )
+        conn.exec_driver_sql("CREATE INDEX ix_agent_steps_run_idx ON agent_steps (agent_run_id, step_idx)")
+    settings = load_settings(repo_root() / "config.example.json")
+    roots = ArchiveRoots(
+        archive=tmp_path / "archive",
+        zcode_cli=tmp_path / "zcode" / "cli",
+        agy_home=tmp_path / "agy",
+        accounts_base=tmp_path / "accounts",
+    )
+    return SimpleNamespace(engine=engine, settings=settings, settings_fn=lambda: settings, archive_roots=roots)
+
+
+def _create_zcode_db(db_path: Path, session_id: str, cwd: Path, now_ms: int) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as c:
+        c.execute("create table session (id text primary key, directory text, time_updated integer)")
+        c.execute("create table message (id text primary key, session_id text, time_created integer, data text)")
+        c.execute(
+            "create table part (id text primary key, message_id text, session_id text, time_created integer, data text)"
+        )
+        c.execute("insert into session values (?, ?, ?)", (session_id, str(cwd), now_ms))
+        c.execute(
+            "insert into message values (?, ?, ?, ?)",
+            ("m1", session_id, now_ms, json.dumps({"role": "assistant"})),
+        )
+        c.execute(
+            "insert into part values (?, ?, ?, ?, ?)",
+            ("p1", "m1", session_id, now_ms + 10, json.dumps({"type": "reasoning", "text": "Checking Lean lemma"})),
+        )
+        c.execute(
+            "insert into part values (?, ?, ?, ?, ?)",
+            (
+                "p2",
+                "m1",
+                session_id,
+                now_ms + 20,
+                json.dumps(
+                    {
+                        "type": "tool",
+                        "tool": "bash",
+                        "state": {"input": {"cmd": "lake build"}, "output": "Build completed"},
+                    }
+                ),
+            ),
+        )
+        c.execute(
+            "insert into part values (?, ?, ?, ?, ?)",
+            (
+                "p3",
+                "m1",
+                session_id,
+                now_ms + 30,
+                json.dumps({"type": "step-finish", "tokens": {"input": 120, "output": 45}}),
+            ),
+        )
+
+
+def test_ctx_live_zcode_trace_discovers_session_and_streams_steps(live_env, tmp_path: Path):
+    now = utcnow()
+    tid = uuid.uuid4()
+    ws = tmp_path / "runs" / "000000000060" / str(tid)
+    ws.mkdir(parents=True)
+    _create_zcode_db(ws / ".tlmc" / "zcode-db.sqlite", "sess-live-1", ws, int(now.timestamp() * 1000))
+
+    with session_scope(live_env.engine) as s:
+        s.add(
+            Problem(
+                id="000000000060",
+                statement_md="stmt",
+                statement_sha256="a" * 64,
+                local_status=LocalStatus.in_progress,
+                last_synced_at=now,
+            )
+        )
+        s.add(Task(id=tid, problem_id="000000000060", state=TaskState.PROVING, workspace_path=str(ws)))
+        s.add(
+            AgentRun(
+                id=49,
+                task_id=tid,
+                round_n=1,
+                agent="zcode",
+                role="prover",
+                session_id=None,
+                command=[],
+                cwd=str(ws),
+                exit_code=None,
+                started_at=now - timedelta(seconds=1),
+                ended_at=None,
+                archived=False,
+            )
+        )
+
+    runs_action = ACTIONS["ctx.runs"]
+    runs_resp = runs_action.handler(live_env, runs_action.model(task_id=str(tid)), "test")
+    assert len(runs_resp["items"]) == 1
+    run_item = runs_resp["items"][0]
+    assert run_item["running"] is True
+    assert run_item["live"] is True
+    assert run_item["session_id"] == "sess-live-1"
+    assert run_item["step_count"] == 3
+    assert run_item["input_tokens"] == 120
+    assert run_item["output_tokens"] == 45
+
+    steps_action = ACTIONS["ctx.steps"]
+    steps_resp = steps_action.handler(live_env, steps_action.model(run_id=49), "test")
+    assert steps_resp["total"] == 3
+    assert steps_resp["run"]["running"] is True
+    assert steps_resp["run"]["live"] is True
+    assert [st["kind"] for st in steps_resp["items"]] == ["thinking", "tool_call", "tool_result"]
+    assert "Checking Lean lemma" in steps_resp["items"][0]["content"]
+
+    filtered = steps_action.handler(live_env, steps_action.model(run_id=49, kind="tool_call"), "test")
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["step_idx"] == 1
+
+
+def test_ctx_live_codex_trace_reads_streaming_stdout_log(live_env, tmp_path: Path):
+    now = utcnow()
+    tid = uuid.uuid4()
+    ws = tmp_path / "runs" / "000000000061" / str(tid)
+    logs = ws / ".tlmc" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "codex-prover-20261226T140000.out").write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "item.completed", "item": {"type": "reasoning", "text": "Plan proof"}}),
+                json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Done"}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with session_scope(live_env.engine) as s:
+        s.add(
+            Problem(
+                id="000000000061",
+                statement_md="stmt",
+                statement_sha256="b" * 64,
+                local_status=LocalStatus.in_progress,
+                last_synced_at=now,
+            )
+        )
+        s.add(Task(id=tid, problem_id="000000000061", state=TaskState.PROVING, workspace_path=str(ws)))
+        s.add(
+            AgentRun(
+                id=50,
+                task_id=tid,
+                round_n=1,
+                agent="codex",
+                role="prover",
+                session_id=None,
+                command=[],
+                cwd=str(ws),
+                exit_code=None,
+                started_at=now - timedelta(seconds=2),
+                ended_at=None,
+                archived=False,
+            )
+        )
+
+    steps_action = ACTIONS["ctx.steps"]
+    resp = steps_action.handler(live_env, steps_action.model(run_id=50), "test")
+    assert resp["total"] == 2
+    assert [st["kind"] for st in resp["items"]] == ["thinking", "text"]
+
+
+def test_worker_creates_active_run_before_agent_finishes(live_env, tmp_path: Path):
+    now = utcnow()
+    tid = uuid.uuid4()
+    ws = tmp_path / "runs" / "000000000062" / str(tid)
+    ws.mkdir(parents=True)
+    observed_during_run: list[tuple[int, bool]] = []
+
+    class ObservingProver:
+        name = "zcode"
+
+        def run(self, req: AgentRequest) -> AgentResult:
+            with session_scope(live_env.engine) as s:
+                active_runs = list(s.scalars(select(AgentRun).where(AgentRun.task_id == tid)))
+                for r in active_runs:
+                    observed_during_run.append((r.id, r.ended_at is None))
+            return AgentResult(
+                agent="zcode",
+                command=["zcode", "-p", "..."],
+                exit_code=0,
+                session_id="sess-obs",
+                failure=None,
+                failure_code=None,
+                reset_at=None,
+                output_text="ok",
+                started_at=now,
+                ended_at=utcnow(),
+                input_tokens=10,
+                output_tokens=5,
+            )
+
+    class FakeRedis:
+        def __init__(self):
+            self.enqueued: list[dict] = []
+
+        def archive_enqueue(self, payload: dict) -> None:
+            self.enqueued.append(payload)
+
+        def pause_level(self) -> str:
+            return "none"
+
+        def set_heartbeat(self, *_a, **_kw) -> None:
+            pass
+
+        def clear_heartbeat(self, *_a, **_kw) -> None:
+            pass
+
+    class FakeQuota:
+        def check(self, *_a, **_kw):
+            return SimpleNamespace(ok=True, reason="", resume_after=None)
+
+    with session_scope(live_env.engine) as s:
+        s.add(
+            Problem(
+                id="000000000062",
+                statement_md="stmt",
+                statement_sha256="c" * 64,
+                local_status=LocalStatus.in_progress,
+                last_synced_at=now,
+            )
+        )
+        s.add(Task(id=tid, problem_id="000000000062", state=TaskState.PROVING, workspace_path=str(ws)))
+
+    redis_fake = FakeRedis()
+    deps = WorkerDeps(
+        engine=live_env.engine,
+        settings_fn=live_env.settings_fn,
+        redis_state=redis_fake,
+        prover=ObservingProver(),
+        reviewer=ObservingProver(),
+        quota=FakeQuota(),
+        checker=lambda *_a: SimpleNamespace(ok=True, to_dict=lambda: {}, feedback=lambda: ""),
+        submitter=None,
+        lean_template=tmp_path / "tpl",
+        runs_base=tmp_path / "runs",
+        reviews_base=tmp_path / "reviews",
+        archive_base=tmp_path / "archive",
+        rules_md="",
+    )
+    worker = Worker(tid, deps)
+    with session_scope(live_env.engine) as s:
+        task = s.get(Task, tid)
+    worker._prove(task)
+
+    assert len(observed_during_run) == 1
+    run_id, was_running = observed_during_run[0]
+    assert was_running is True
+
+    with session_scope(live_env.engine) as s:
+        finished = s.get(AgentRun, run_id)
+        assert finished is not None
+        assert finished.ended_at is not None
+        assert finished.exit_code == 0
+        assert finished.session_id == "sess-obs"
+        assert finished.input_tokens == 10
+    assert redis_fake.enqueued == [{"agent_run_id": run_id}]

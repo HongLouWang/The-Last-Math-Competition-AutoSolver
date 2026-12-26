@@ -129,12 +129,12 @@ class Worker:
             s.flush()
         return r
 
-    def _record_run(
+    def _begin_run(
         self,
         task: Task,
         role: str,
+        agent: str,
         req: AgentRequest,
-        res: AgentResult,
         account_id: uuid.UUID | None = None,
         *,
         account_provider: str | None = None,
@@ -148,30 +148,78 @@ class Worker:
                 round_n=task.round,
                 account_id=account_id,
                 account_provider=account_provider,
-                agent=res.agent,
+                agent=agent,
                 agent_profile=agent_profile,
                 model=model,
                 thinking_effort=thinking_effort,
                 role=role,
-                session_id=res.session_id,
-                command=res.command,
+                session_id=req.resume_session,
+                command=[],
                 cwd=str(req.cwd),
-                exit_code=res.exit_code,
-                timed_out=res.failure == FailureKind.timeout,
-                failure_kind=res.failure,
-                failure_code=res.failure_code,
-                input_tokens=res.input_tokens,
-                output_tokens=res.output_tokens,
-                cache_hit_tokens=res.cache_hit_tokens,
-                cache_miss_tokens=res.cache_miss_tokens,
-                started_at=res.started_at,
-                ended_at=res.ended_at,
+                exit_code=None,
+                timed_out=False,
+                started_at=utcnow(),
+                ended_at=None,
+                archived=False,
             )
             s.add(run)
             s.flush()
-            run_id = run.id
+            return run.id
+
+    def _finish_run(self, run_id: int, res: AgentResult) -> int:
+        with session_scope(self.deps.engine) as s:
+            run = s.get(AgentRun, run_id)
+            if run is not None:
+                run.agent = res.agent
+                run.session_id = res.session_id or run.session_id
+                run.command = res.command
+                run.exit_code = res.exit_code
+                run.timed_out = res.failure == FailureKind.timeout
+                run.failure_kind = res.failure
+                run.failure_code = res.failure_code
+                run.input_tokens = res.input_tokens
+                run.output_tokens = res.output_tokens
+                run.cache_hit_tokens = res.cache_hit_tokens
+                run.cache_miss_tokens = res.cache_miss_tokens
+                run.started_at = res.started_at
+                run.ended_at = res.ended_at
         self.deps.redis_state.archive_enqueue({"agent_run_id": run_id})
         return run_id
+
+    def _abort_run(self, run_id: int, failure_code: str = "exception") -> None:
+        with session_scope(self.deps.engine) as s:
+            run = s.get(AgentRun, run_id)
+            if run is not None and run.ended_at is None:
+                run.failure_kind = FailureKind.crash
+                run.failure_code = failure_code
+                run.ended_at = utcnow()
+        self.deps.redis_state.archive_enqueue({"agent_run_id": run_id})
+
+    def _record_run(
+        self,
+        task: Task,
+        role: str,
+        req: AgentRequest,
+        res: AgentResult,
+        account_id: uuid.UUID | None = None,
+        *,
+        account_provider: str | None = None,
+        agent_profile: str | None = None,
+        model: str | None = None,
+        thinking_effort: str | None = None,
+    ) -> int:
+        run_id = self._begin_run(
+            task,
+            role,
+            res.agent,
+            req,
+            account_id=account_id,
+            account_provider=account_provider,
+            agent_profile=agent_profile,
+            model=model,
+            thinking_effort=thinking_effort,
+        )
+        return self._finish_run(run_id, res)
 
     # ---------------------------------------------------------------- main loop
     def run(self) -> S:
@@ -331,6 +379,18 @@ class Worker:
             env_overrides=lease.env_overrides if lease else None,
             isolation=build_isolation_spec(settings, "prover", lean_tpl=self.deps.lean_template),
         )
+        p_primary = settings.resolve_chain("prover")[0]
+        run_id = self._begin_run(
+            task,
+            "prover",
+            getattr(runner, "name", None) or (lease.coding_agent if lease else p_primary.coding_agent) or settings.prover.cli,
+            req,
+            account_id=lease.account.id if lease else None,
+            account_provider=lease.provider if lease else p_primary.account_provider,
+            agent_profile=lease.agent_profile if lease else p_primary.profile_name,
+            model=(lease.model if lease else p_primary.model),
+            thinking_effort=(lease.thinking_effort if lease else p_primary.thinking_effort),
+        )
         res = None
         self._active_lease = lease
         try:
@@ -346,18 +406,10 @@ class Worker:
                     reset_at=res.reset_at if res else None,
                     tokens_used=toks,
                 )
-        p_primary = settings.resolve_chain("prover")[0]
-        self._record_run(
-            task,
-            "prover",
-            req,
-            res,
-            account_id=lease.account.id if lease else None,
-            account_provider=lease.provider if lease else p_primary.account_provider,
-            agent_profile=lease.agent_profile if lease else p_primary.profile_name,
-            model=(lease.model if lease else p_primary.model),
-            thinking_effort=(lease.thinking_effort if lease else p_primary.thinking_effort),
-        )
+            if res is not None:
+                self._finish_run(run_id, res)
+            else:
+                self._abort_run(run_id)
         if res.session_id and res.session_id != resume_sid:
             with session_scope(self.deps.engine) as s:
                 t = s.get(Task, task.id)
@@ -413,17 +465,24 @@ class Worker:
                                settings.reviewer.timeout_hours * 3600, cancel=self.cancel,
                                log_dir=sb.parent / f"logs-{task.round}",
                                isolation=rev_isolation)
-            res = self.deps.reviewer.run(req)
-            self._record_run(
+            run_id = self._begin_run(
                 task,
                 "reviewer",
+                getattr(self.deps.reviewer, "name", None) or r_primary.coding_agent or settings.reviewer.cli,
                 req,
-                res,
                 account_provider=r_primary.account_provider,
                 agent_profile=r_primary.profile_name,
                 model=r_primary.model,
                 thinking_effort=r_primary.thinking_effort,
             )
+            res = None
+            try:
+                res = self.deps.reviewer.run(req)
+            finally:
+                if res is not None:
+                    self._finish_run(run_id, res)
+                else:
+                    self._abort_run(run_id)
             lease = None
         else:
             pool = self.deps.account_pool
@@ -459,7 +518,19 @@ class Worker:
                     isolation=rev_isolation,
                 )
                 runner = self.deps.runner_factory(lease) if self.deps.runner_factory else self.deps.reviewer
+                run_id = self._begin_run(
+                    task,
+                    "reviewer",
+                    getattr(runner, "name", None) or lease.coding_agent or r_primary.coding_agent or settings.reviewer.cli,
+                    req,
+                    account_id=lease.account.id,
+                    account_provider=lease.provider,
+                    agent_profile=lease.agent_profile,
+                    model=lease.model or r_primary.model,
+                    thinking_effort=lease.thinking_effort,
+                )
                 self._active_lease = lease
+                res = None
                 try:
                     res = runner.run(req)
                 finally:
@@ -472,17 +543,10 @@ class Worker:
                         reset_at=res.reset_at if res else None,
                         tokens_used=toks,
                     )
-                self._record_run(
-                    task,
-                    "reviewer",
-                    req,
-                    res,
-                    account_id=lease.account.id,
-                    account_provider=lease.provider,
-                    agent_profile=lease.agent_profile,
-                    model=lease.model or r_primary.model,
-                    thinking_effort=lease.thinking_effort,
-                )
+                    if res is not None:
+                        self._finish_run(run_id, res)
+                    else:
+                        self._abort_run(run_id)
                 if res.ok or res.failure not in (FailureKind.rate_limit, FailureKind.quota) or attempt == 1:
                     break
 
