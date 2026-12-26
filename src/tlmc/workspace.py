@@ -82,8 +82,17 @@ def rules_excerpt(readme_md: str) -> str:
     return readme_md[start:end if end != -1 else None].strip() + "\n"
 
 
-def create_task_workspace(base: Path, problem_id: str, task_id: str, statement_md: str, rules_md: str,
-                          settings: Settings, template: Path) -> Path:
+def create_task_workspace(
+    base: Path,
+    problem_id: str,
+    task_id: str,
+    statement_md: str,
+    rules_md: str,
+    settings: Settings,
+    template: Path,
+    *,
+    github_id: str | None = None,
+) -> Path:
     ws = base / problem_id / task_id
     for d in ("problem", "submission/scripts", ".tlmc/logs", ".tlmc/reviews"):
         (ws / d).mkdir(parents=True, exist_ok=True)
@@ -110,8 +119,10 @@ def create_task_workspace(base: Path, problem_id: str, task_id: str, statement_m
         ),
         encoding="utf-8",
     )
+    author_id = github_id or str(getattr(settings, "github_id", "") or "TLMC-AutoSolver")
     (ws / "submission" / "report.tex").write_text(
-        _render_latex("report.tex", problem_id=problem_id, github_id=settings.github_id), encoding="utf-8")
+        _render_latex("report.tex", problem_id=problem_id, github_id=author_id), encoding="utf-8"
+    )
     (ws / "submission" / "README.md").write_text(_render_latex("submission_README.md", problem_id=problem_id),
                                                  encoding="utf-8")
     zcode_cfg = templates_dir() / "zcode.workspace.json"

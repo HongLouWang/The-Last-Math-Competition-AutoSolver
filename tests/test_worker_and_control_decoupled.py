@@ -12,7 +12,10 @@ from tlmc.config import Settings, repo_root
 from tlmc.control import register_all
 from tlmc.control.registry import ACTIONS, ControlError
 from tlmc.db.models import Base
+from tlmc.db.session import session_scope
 from tlmc.redis_state import RedisState
+from tlmc.routing.cache import RoutingSnapshotCache
+from tlmc.routing.presets import seed_builtin_routing
 
 
 def dispatch(ctx, action: str, body: dict, actor: str):
@@ -40,6 +43,8 @@ def ctl_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             conn.exec_driver_sql(ddl)
             for idx in table.indexes:
                 conn.exec_driver_sql(str(CreateIndex(idx).compile(engine)).replace("tlmc.", ""))
+    with session_scope(engine) as s:
+        seed_builtin_routing(s)
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text((repo_root() / "config.example.json").read_text(encoding="utf-8"), encoding="utf-8")
     sk_path = tmp_path / "sk.json"
@@ -65,76 +70,84 @@ def ctl_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ctx.settings = settings
     ctx.settings_fn = lambda: Settings.model_validate(json.loads(cfg_path.read_text(encoding="utf-8")))
     ctx.redis_state = rs
+    ctx.routing_cache = RoutingSnapshotCache(engine, rs)
     ctx.config_path = cfg_path
     ctx.secrets_path = sk_path
+    ctx.sandboxes_dir = tmp_path / "accounts"
     return ctx
 
 
 def test_control_accounts_create_enforces_subscription_only_and_supports_open_api(ctl_ctx):
-    # codex_sub and agy reject direct api_key creation
+    # codex_sub and claude_sub reject direct api_key creation
     with pytest.raises(ControlError) as e1:
-        dispatch(ctl_ctx, "accounts.create", {"name": "cx1", "provider": "codex_sub", "api_key": "sk-no"}, "op")
+        dispatch(ctl_ctx, "accounts.create", {"name": "cx1", "provider_id": "codex_sub", "api_key": "sk-no"}, "op")
     assert e1.value.status == 422
 
     with pytest.raises(ControlError) as e2:
-        dispatch(ctl_ctx, "accounts.create", {"name": "cc1", "provider": "claude_sub", "api_key": "sk-ant-no"}, "op")
+        dispatch(ctl_ctx, "accounts.create", {"name": "cc1", "provider_id": "claude_sub", "api_key": "sk-ant-no"}, "op")
     assert e2.value.status == 422
 
     # claude_sub accepts subscription oauth_token
     res_cc = dispatch(
         ctl_ctx,
         "accounts.create",
-        {"name": "claude-pro-1", "provider": "claude_sub", "oauth_token": "claude-sub-tok"},
+        {"name": "claude-pro-1", "provider_id": "claude_sub", "oauth_token": "claude-sub-tok"},
         "op",
     )
-    assert res_cc["account"]["provider"] == "claude_sub"
+    assert res_cc["account"]["provider_id"] == "claude_sub"
     assert res_cc["account"]["compatible_agents"] == ["claudecode"]
     assert "claude-sub-tok" not in json.dumps(res_cc)
 
-    # openai_compat accepts api_key + base_url + models and is compatible with all 3 open CLIs
+    # Custom metered provider accepts api_key and is compatible with all 3 open CLIs
+    dispatch(
+        ctl_ctx,
+        "providers.create",
+        {
+            "id": "deepseek",
+            "display_name": "DeepSeek",
+            "protocol": "openai_chat",
+            "base_url": "https://api.deepseek.com/v1",
+        },
+        "op",
+    )
     res_oa = dispatch(
         ctl_ctx,
         "accounts.create",
         {
             "name": "deepseek-prod",
-            "provider": "openai_compat",
+            "provider_id": "deepseek",
             "api_key": "sk-ds-secret",
-            "base_url": "https://api.deepseek.com/v1",
-            "wire_api": "chat_completions",
-            "models": ["deepseek-reasoner", "deepseek-chat"],
+            "daily_budget_usd": 20.0,
         },
         "op",
     )
     acct = res_oa["account"]
-    assert acct["provider"] == "openai_compat"
+    assert acct["provider_id"] == "deepseek"
     assert acct["compatible_agents"] == ["mcode", "opencode", "zcode"]
-    assert acct["metadata"]["base_url"] == "https://api.deepseek.com/v1"
-    assert acct["metadata"]["models"] == ["deepseek-reasoner", "deepseek-chat"]
+    assert acct["daily_budget_usd"] == 20.0
     assert "sk-ds-secret" not in json.dumps(res_oa)
 
-    # Update models allowlist via accounts.set_limits
-    res_lim = dispatch(
+    # Update budget via accounts.update
+    res_upd = dispatch(
         ctl_ctx,
-        "accounts.set_limits",
-        {"name": "deepseek-prod", "models": ["deepseek-reasoner"]},
+        "accounts.update",
+        {"name": "deepseek-prod", "daily_budget_usd": 50.0},
         "op",
     )
-    assert res_lim["account"]["metadata"]["models"] == ["deepseek-reasoner"]
+    assert res_upd["account"]["daily_budget_usd"] == 50.0
 
 
-def test_control_config_patch_rejects_agy_suffix_with_thinking_effort(ctl_ctx):
+def test_control_profiles_create_rejects_agy_suffix_with_thinking_effort(ctl_ctx):
     with pytest.raises(ControlError) as exc:
         dispatch(
             ctl_ctx,
-            "config.patch",
+            "profiles.create",
             {
-                "patch": {
-                    "agent_profiles.bad-agy": {
-                        "coding_agent": "agy",
-                        "model": "gemini-4-carbon-high",
-                        "thinking_effort": "high",
-                    }
-                }
+                "name": "bad-agy",
+                "coding_agent": "agy",
+                "provider_id": "agy",
+                "model_id": "gemini-4-carbon-high",
+                "thinking_effort": "high",
             },
             "op",
         )

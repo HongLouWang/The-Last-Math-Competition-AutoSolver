@@ -33,11 +33,15 @@ def test_invalid_value_rejected_and_file_untouched(cfg: Path):
 
 def test_unknown_and_protected_paths(cfg: Path):
     with pytest.raises(cs.ConfigError) as exc:
-        cs.apply_patch(None, {"github_id": "x"}, "session-1", path=cfg)
+        cs.apply_patch(None, {"upstream_repo": "other/repo"}, "session-1", path=cfg)
     assert exc.value.code == "confirm_required"
 
     with pytest.raises(cs.ConfigError) as exc:
         cs.apply_patch(None, {"nope.thing": 1}, "session-1", path=cfg)
+    assert exc.value.code == "not_editable"
+
+    with pytest.raises(cs.ConfigError) as exc:
+        cs.apply_patch(None, {"github_id": "x"}, "session-1", path=cfg)
     assert exc.value.code == "not_editable"
 
     out_dry = cs.apply_patch(None, {"dry_run": False}, "session-1", path=cfg)

@@ -24,10 +24,9 @@ def test_init_workspace_creates_safe_config_and_0600_secrets(tmp_path: Path):
     assert (tmp_path / "var" / "logs").is_dir()
 
     cfg = load_settings(res.config_path)
-    assert cfg.github_id == "alice"
-    assert cfg.fork_repo == "alice/The-Last-Math-Competition"
     assert cfg.dry_run is True
     assert cfg.submit.mode == "manual"
+    assert cfg.upstream_repo == "RSI-Labs/The-Last-Math-Competition"
 
     mode = res.secrets_path.stat().st_mode & 0o777
     assert mode == 0o600
@@ -39,7 +38,6 @@ def test_init_workspace_creates_safe_config_and_0600_secrets(tmp_path: Path):
     res2 = init_workspace(tmp_path, github_id="bob")
     assert res2.config_created is False
     assert res2.secrets_created is False
-    assert load_settings(res2.config_path).github_id == "alice"
 
 
 def test_doctor_all_ok_with_env_secrets_and_stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -139,20 +137,10 @@ def test_cli_init_accepts_custom_pg_and_redis_urls(tmp_path: Path, monkeypatch: 
 
 
 def test_doctor_accepts_claude_binary_for_claudecode_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    init_workspace(tmp_path, github_id="alice")
-    cfg_path = tmp_path / "config.json"
-    data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    data["triage"].pop("profile", None)
-    data["prover"].pop("profile", None)
-    data["reviewer"].pop("profile", None)
-    data["triage"]["cli"] = "opencode"
-    data["prover"]["cli"] = "mcode"
-    data["reviewer"]["cli"] = "claudecode"
-    data["reviewer"]["model"] = "opus"
-    cfg_path.write_text(json.dumps(data), encoding="utf-8")
+    init_workspace(tmp_path)
     monkeypatch.setenv("TLMC_ROOT", str(tmp_path))
 
-    present = {"git", "zstd", "opencode", "mcode", "claude"}
+    present = {"git", "zstd", "claude"}
     rows = run_doctor(
         offline=True,
         which_fn=lambda name: f"/usr/bin/{name}" if name in present else None,
@@ -162,3 +150,4 @@ def test_doctor_accepts_claude_binary_for_claudecode_cli(tmp_path: Path, monkeyp
     )
     by_name = {r.name: r for r in rows}
     assert by_name["agent_clis"].status == "OK"
+    assert "claudecode" in by_name["agent_clis"].detail

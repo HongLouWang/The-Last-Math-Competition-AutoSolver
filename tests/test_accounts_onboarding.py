@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from tlmc.accounts.onboarding import default_roles_for, discover_ambient_entries
+from tlmc.accounts.onboarding import discover_ambient_entries
 
 
 def test_discover_ambient_entries_reads_zai_agy_codex_sub_and_github(tmp_path: Path):
@@ -28,33 +28,41 @@ def test_discover_ambient_entries_reads_zai_agy_codex_sub_and_github(tmp_path: P
     sk = tmp_path / "sk.json"
     sk.write_text(json.dumps({"ZAI_API_KEY": "zai_k", "github_token": "ghp_tok"}), encoding="utf-8")
 
-    entries = discover_ambient_entries(home, sk, "HongLouWang", "HongLouWang/The-Last-Math-Competition", prefix="amb")
-    by_prov = {e.provider: e for e in entries}
-    assert set(by_prov) == {"zai", "agy", "codex_sub", "github"}
-    assert by_prov["zai"].credentials["zai_api_key"] == "zai_k"
-    assert by_prov["zai"].roles == ["triage", "prover"]
+    inf_entries, gh_entries = discover_ambient_entries(
+        home, sk, "HongLouWang", "HongLouWang/The-Last-Math-Competition", prefix="amb"
+    )
+    by_prov = {e.provider_id: e for e in inf_entries}
+    assert set(by_prov) == {"zai_sub", "agy", "codex_sub"}
+    assert by_prov["zai_sub"].credentials["zai_api_key"] == "zai_k"
     assert by_prov["agy"].subject == "me@g.com"
     assert by_prov["codex_sub"].subject == "acc_1"
-    assert by_prov["github"].roles == ["sync", "submit"]
-    assert default_roles_for("github", has_fork=False) == ["sync"]
+    assert len(gh_entries) == 1
+    assert gh_entries[0]["github_id"] == "HongLouWang"
+    assert gh_entries[0]["can_sync"] is True
+    assert gh_entries[0]["can_submit"] is True
 
 
 def test_discover_ambient_entries_reads_minimax_and_claude_sub_and_skips_codex_apikey(tmp_path: Path):
     home = tmp_path / "root"
     (home / ".codex").mkdir(parents=True)
-    (home / ".codex" / "auth.json").write_text(json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-no"}), encoding="utf-8")
+    (home / ".codex" / "auth.json").write_text(
+        json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-no"}), encoding="utf-8"
+    )
 
     (home / ".minimax").mkdir(parents=True)
     (home / ".minimax" / "auth.json").write_text(json.dumps({"email": "m@minimax.io"}), encoding="utf-8")
 
     (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"subscriptionType": "pro"}}), encoding="utf-8")
+    (home / ".claude" / ".credentials.json").write_text(
+        json.dumps({"claudeAiOauth": {"subscriptionType": "pro"}}), encoding="utf-8"
+    )
     (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "c@anthropic.com"}}), encoding="utf-8")
 
     sk = tmp_path / "missing-sk.json"
-    entries = discover_ambient_entries(home, sk, "HongLouWang", "HongLouWang/The-Last-Math-Competition", prefix="amb")
-    by_prov = {e.provider: e for e in entries}
-    assert set(by_prov) == {"minimax", "claude_sub"}
-    assert by_prov["minimax"].roles == ["triage", "prover", "reviewer"]
+    inf_entries, gh_entries = discover_ambient_entries(
+        home, sk, "HongLouWang", "HongLouWang/The-Last-Math-Competition", prefix="amb"
+    )
+    by_prov = {e.provider_id: e for e in inf_entries}
+    assert set(by_prov) == {"minimax_sub", "claude_sub"}
     assert by_prov["claude_sub"].subject == "c@anthropic.com"
-    assert by_prov["claude_sub"].roles == ["triage", "prover", "reviewer"]
+    assert gh_entries == []

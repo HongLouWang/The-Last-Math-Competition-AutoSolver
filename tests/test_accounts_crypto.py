@@ -51,9 +51,9 @@ def test_key_rotation_reads_old_kid_and_writes_new_kid():
 def test_bundle_encrypt_and_decrypt_with_passphrase():
     entry = BundleAccountEntry(
         name="codex-main",
-        provider="codex",
+        provider_id="codex_sub",
+        auth_method="cli_oauth",
         subject="acct_123",
-        roles=["prover", "reviewer"],
         priority=10,
         max_concurrent=2,
         weekly_min=0.1,

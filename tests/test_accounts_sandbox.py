@@ -30,14 +30,15 @@ class DummyCodexFileAdapter:
 
 
 def _record(ring: MasterKeyRing, aid: uuid.UUID, creds: dict, version: int = 1) -> AccountRecord:
-    env, sha = ring.encrypt_json(aid, "codex", creds)
+    env, sha = ring.encrypt_json(aid, "codex_sub", creds)
     return AccountRecord(
-        id=aid, name="codex-1", provider="codex", subject="u1", roles=["prover"], priority=100,
-        status="active", status_reason=None, cooldown_until=None, consecutive_rate_limits=0,
-        max_concurrent=2, weekly_min=None, five_hour_min=None, daily_token_limit=None,
-        weekly_token_limit=None, daily_request_limit=None, encrypted_credentials=env,
-        credentials_sha256=sha, credentials_version=version, token_expires_at=None,
-        last_refreshed_at=None, last_quota_at=None, last_used_at=None,
+        id=aid, name="codex-1", provider_id="codex_sub", auth_method="cli_oauth", region=None,
+        subject="u1", priority=100, status="active", status_reason=None, cooldown_until=None,
+        consecutive_rate_limits=0, max_concurrent=2, weekly_min=None, five_hour_min=None,
+        daily_token_limit=None, weekly_token_limit=None, daily_budget_usd=None, weekly_budget_usd=None,
+        daily_request_limit=None, encrypted_credentials=env, credentials_sha256=sha,
+        credentials_version=version, token_expires_at=None, last_refreshed_at=None,
+        last_quota_at=None, last_used_at=None,
     )
 
 
@@ -65,7 +66,7 @@ def test_sandbox_materializes_0700_and_syncs_rotated_refresh_token(tmp_path: Pat
     assert synced is not None
     new_env, new_sha, new_creds = synced
     assert new_creds["auth_json"]["tokens"]["refresh_token"] == "rt_v2"
-    assert ring.decrypt_json(aid, "codex", new_env) == new_creds
+    assert ring.decrypt_json(aid, "codex_sub", new_env) == new_creds
     assert new_sha != acct.credentials_sha256
 
 

@@ -13,11 +13,9 @@ def test_repo_config_json_loads_with_spec_defaults():
     assert s.dry_run is True
     assert s.submit.mode == "manual"
     assert s.review.max_rounds == 30
-    assert s.prover.timeout_hours == 48
-    assert s.reviewer.timeout_hours == 6
-    assert s.reviewer.model == "gemini-4-carbon-high" and s.reviewer.effort is None
-    assert s.quota.weekly_min == 0.05
-    assert s.quota.five_hour_min == 0.10
+    assert s.review.independence == "distinct_provider"
+    assert s.triage.batch_size == 10
+    assert s.accounts.quota_cache_seconds == 60
     assert s.submit.recheck_upstream is True
     assert s.review.mode == "layered_with_prior"
     assert s.lean.mathlib_tag == "v4.37.1"
@@ -39,26 +37,20 @@ def test_unknown_key_is_rejected(tmp_path: Path):
         load_settings(p)
 
 
-def test_per_role_quota_thresholds_default_and_override(tmp_path: Path):
-    base = load_settings(repo_root() / "config.example.json")
-    for role in (None, "triage", "prover", "reviewer"):
-        assert base.quota.thresholds_for(role) == (0.05, 0.10)
-
-    data = json.loads((repo_root() / "config.example.json").read_text())
-    data["quota"]["triage"] = {"weekly_min": 0.20, "five_hour_min": 0.25}
-    data["quota"]["prover"] = {"weekly_min": 0.08}
-    data["quota"]["reviewer"] = {"five_hour_min": 0.15}
-    p = tmp_path / "config.json"
-    p.write_text(json.dumps(data))
-    s = load_settings(p)
-    assert s.quota.thresholds_for("triage") == (0.20, 0.25)
-    assert s.quota.thresholds_for("prover") == (0.08, 0.10)
-    assert s.quota.thresholds_for("reviewer") == (0.05, 0.15)
-
-    data["quota"]["triage"]["weekly_min"] = 1.5
-    p.write_text(json.dumps(data))
-    with pytest.raises(ValidationError):
-        load_settings(p)
+def test_legacy_routing_keys_are_rejected_in_v2_settings(tmp_path: Path):
+    base = json.loads((repo_root() / "config.example.json").read_text())
+    for legacy_key, val in (
+        ("prover", {"cli": "zcode", "model": "GLM-5.4"}),
+        ("reviewer", {"cli": "agy", "model": "gemini-4-carbon-high"}),
+        ("quota", {"weekly_min": 0.05}),
+        ("github_id", "alice"),
+    ):
+        data = dict(base)
+        data[legacy_key] = val
+        p = tmp_path / f"config-{legacy_key}.json"
+        p.write_text(json.dumps(data))
+        with pytest.raises(ValidationError):
+            load_settings(p)
 
 
 def test_secrets_are_masked(tmp_path: Path):
@@ -104,20 +96,17 @@ def test_missing_config_and_secrets_give_actionable_errors(tmp_path: Path):
         load_secrets(tmp_path / "sk.json")
 
 
-def test_multi_provider_fallback_chains_and_accounts_defaults(tmp_path: Path):
+def test_accounts_daemon_and_review_independence_overrides(tmp_path: Path):
     data = json.loads((repo_root() / "config.example.json").read_text(encoding="utf-8"))
-    data["prover"]["fallbacks"] = [{"cli": "codex", "model": "gpt-5.4", "effort": "high"}]
-    data["reviewer"]["fallbacks"] = [{"cli": "codex", "model": "gpt-5.4", "effort": "high"}]
-    data["accounts"] = {"selection_policy": "most_headroom", "refresh_interval_seconds": 180}
+    data["review"]["independence"] = "distinct_model"
+    data["accounts"] = {"quota_cache_seconds": 30, "refresh_interval_seconds": 180}
     p = tmp_path / "config.json"
     p.write_text(json.dumps(data), encoding="utf-8")
 
     s = load_settings(p)
-    assert s.review.require_distinct_provider is True
-    assert s.accounts.selection_policy == "most_headroom"
+    assert s.review.independence == "distinct_model"
+    assert s.accounts.quota_cache_seconds == 30
     assert s.accounts.refresh_interval_seconds == 180
-    p_chain = s.prover.chain()
-    assert [(x.cli, x.model) for x in p_chain] == [("zcode", s.prover.model), ("codex", "gpt-5.4")]
 
 
 def test_secrets_load_purely_from_env_without_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -224,7 +213,7 @@ def test_rework_defaults_and_effective_mode():
     from tlmc.config import ReworkCfg
 
     cfg = ReworkCfg()
-    assert (cfg.enabled, cfg.detect, cfg.resubmit_strategy) == (True, "closed", "new_pr")
+    assert (cfg.detect, cfg.resubmit_strategy) == ("closed", "new_pr")
     assert cfg.max_submissions_per_problem == 10 and cfg.poll_minutes == 10
     assert cfg.effective_mode("auto") == "auto"
     assert cfg.effective_mode("manual") == "manual"

@@ -12,7 +12,6 @@ from tlmc.agents.codex import CodexRunner
 from tlmc.agents.mcode import MCodeRunner
 from tlmc.agents.opencode import OpenCodeRunner
 from tlmc.agents.zcode import ZCodeRunner
-from tlmc.config import ProverCfg, ReviewerCfg
 from tlmc.proc import CmdResult
 
 
@@ -43,11 +42,11 @@ def test_zcode_runner_writes_0600_overlay_and_unlinks_after_run(tmp_path: Path):
         api_key="sk-secret-deepseek",
     )
     runner = ZCodeRunner(
-        ProverCfg(cli="zcode", model="deepseek-reasoner", reasoning_level="max"),
+        model="deepseek-reasoner",
+        thinking_effort="max",
         runner=fake_run,
         db_path=tmp_path / "missing.sqlite",
         log_dir=tmp_path / "zlogs",
-        reasoning_level="max",
         runtime_overlay=overlay,
     )
     req = AgentRequest("prover", "prove it", tmp_path, 60.0, log_dir=tmp_path / "run-logs")
@@ -146,8 +145,9 @@ def test_proprietary_runners_strip_third_party_api_keys_even_in_single_account_m
         AgentRequest("prover", "hi", tmp_path, 60.0, log_dir=tmp_path / "l2")
     )
     AgyRunner(
-        ReviewerCfg(cli="agy", model="gemini-4-carbon-high", effort=None),
-        tmp_path / "schema.json",
+        schema_path=tmp_path / "schema.json",
+        model="gemini-4-carbon-high",
+        thinking_effort=None,
         runner=cap("agy", '{"status":"SUCCESS","conversation_id":"a1","response":"ok"}'),
     ).run(AgentRequest("prover", "hi", tmp_path, 60.0, log_dir=tmp_path / "l3"))
 

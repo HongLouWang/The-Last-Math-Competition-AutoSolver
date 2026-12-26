@@ -16,7 +16,16 @@ from sqlalchemy import text
 
 from tlmc.accounts.crypto import generate_master_key
 from tlmc.accounts.sandbox import atomic_write_0600
-from tlmc.config import Secrets, Settings, load_secrets, load_settings, repo_root, secrets_path, settings_path
+from tlmc.config import (
+    AGENT_CLIS,
+    Secrets,
+    Settings,
+    load_secrets,
+    load_settings,
+    repo_root,
+    secrets_path,
+    settings_path,
+)
 from tlmc.db.models import SCHEMA
 from tlmc.db.session import make_engine
 from tlmc.isolation import available_fs_sandbox
@@ -60,6 +69,7 @@ def init_workspace(
     force: bool = False,
 ) -> InitResult:
     """Create safe default ``config.json``, ``SK/sk.json`` (0600), and ``var/`` skeleton."""
+    _ = (github_id, fork_repo)
     base = root or repo_root()
     tpl_root = base if (base / "config.example.json").is_file() else _package_root()
 
@@ -68,11 +78,6 @@ def init_workspace(
     if force or not cfg_dst.exists():
         cfg_src = tpl_root / "config.example.json"
         data = json.loads(cfg_src.read_text(encoding="utf-8"))
-        if github_id:
-            data["github_id"] = github_id
-            data["fork_repo"] = fork_repo or f"{github_id}/The-Last-Math-Competition"
-        elif fork_repo:
-            data["fork_repo"] = fork_repo
         data["dry_run"] = True
         data.setdefault("submit", {})["mode"] = "manual"
         cfg_dst.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -306,22 +311,20 @@ def run_doctor(
         else:
             rows.append(CheckRow("gh", "WARN", "gh not authenticated", "set github_token / TLMC_GITHUB_TOKEN or run `gh auth login`"))
 
-    # 10. Configured Agent CLIs
+    # 10. Installed Agent CLIs
     cli_binaries: dict[str, tuple[str, ...]] = {"claudecode": ("claude", "claudecode")}
-    if settings is not None:
-        clis = sorted({spec.cli for chain in (settings.triage.chain(), settings.prover.chain(), settings.reviewer.chain()) for spec in chain})
-        missing_clis = [c for c in clis if not any(which_fn(b) for b in cli_binaries.get(c, (c,)))]
-        if missing_clis:
-            rows.append(
-                CheckRow(
-                    "agent_clis",
-                    "WARN",
-                    f"missing configured CLI(s): {', '.join(missing_clis)}",
-                    "install the CLI(s) or use `tlmc demo` to test without paid accounts",
-                )
+    found_clis = sorted(c for c in AGENT_CLIS if any(which_fn(b) for b in cli_binaries.get(c, (c,))))
+    if not found_clis:
+        rows.append(
+            CheckRow(
+                "agent_clis",
+                "WARN",
+                "no supported agent CLI found",
+                "install at least one agent CLI (zcode, opencode, mcode, agy, claudecode, codex) or use `tlmc demo`",
             )
-        else:
-            rows.append(CheckRow("agent_clis", "OK", f"found: {', '.join(clis)}"))
+        )
+    else:
+        rows.append(CheckRow("agent_clis", "OK", f"found: {', '.join(found_clis)}"))
 
     # 11. Isolation configuration & sandbox backend
     if settings is not None:

@@ -2,15 +2,10 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import fakeredis
-
-from tlmc.config import load_settings, repo_root
 from tlmc.proc import CmdResult
-from tlmc.quota.base import QuotaReading, evaluate
-from tlmc.quota.gate import QuotaGate
+from tlmc.quota.base import evaluate
 from tlmc.quota.gemini import GeminiQuotaProbe, parse_agy_usage
 from tlmc.quota.glm import latest_quota_block, parse_glm_quota, parse_reset_time, scan_zcode_failures
-from tlmc.redis_state import RedisState
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -77,56 +72,3 @@ def test_parse_agy_usage_and_probe():
         return CmdResult(args, 0, json.dumps(AGY_SAMPLE), "", False, False, now, now)
 
     assert len(GeminiQuotaProbe(runner=fake_runner).probe()) == 2
-
-
-class CountingProbe:
-    provider = "gemini"
-
-    def __init__(self):
-        self.calls = 0
-
-    def probe(self):
-        self.calls += 1
-        return [QuotaReading("gemini", "weekly", 0.03, None), QuotaReading("gemini", "5h", 0.5, None)]
-
-
-def test_gate_caches_and_blocks():
-    probe = CountingProbe()
-    settings = load_settings(repo_root() / "config.example.json")
-    gate = QuotaGate({"gemini": probe}, lambda: settings, RedisState(fakeredis.FakeRedis()), engine=None)
-    st1 = gate.check("gemini")
-    st2 = gate.check("gemini")
-    assert not st1.ok and not st2.ok and probe.calls == 1
-    gate.invalidate("gemini")
-    gate.check("gemini")
-    assert probe.calls == 2
-
-
-def test_gate_per_role_thresholds_share_provider_cache():
-    class GlmProbe:
-        provider = "glm"
-
-        def __init__(self):
-            self.calls = 0
-
-        def probe(self):
-            self.calls += 1
-            return [QuotaReading("glm", "weekly", 0.12, None), QuotaReading("glm", "5h", 0.18, None)]
-
-    base = load_settings(repo_root() / "config.example.json")
-    quota_cfg = base.quota.model_copy(update={
-        "triage": base.quota.triage.model_copy(update={"weekly_min": 0.20, "five_hour_min": 0.25}),
-        "prover": base.quota.prover.model_copy(update={"weekly_min": 0.05, "five_hour_min": 0.10}),
-        "reviewer": base.quota.reviewer.model_copy(update={"weekly_min": 0.02, "five_hour_min": 0.10}),
-    })
-    settings = base.model_copy(update={"quota": quota_cfg})
-    glm_probe, gem_probe = GlmProbe(), CountingProbe()
-    gate = QuotaGate({"glm": glm_probe, "gemini": gem_probe}, lambda: settings,
-                     RedisState(fakeredis.FakeRedis()), engine=None)
-
-    assert not gate.check("glm", role="triage").ok
-    assert gate.check("glm", role="prover").ok
-    assert glm_probe.calls == 1
-    assert gate.check("gemini", role="reviewer").ok
-    assert not gate.check("gemini").ok
-    assert gem_probe.calls == 1

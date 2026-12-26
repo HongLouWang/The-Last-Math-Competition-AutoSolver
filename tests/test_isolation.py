@@ -31,7 +31,6 @@ from tlmc.triage import prepare_workspace
 
 def test_isolation_config_independent_toggles(tmp_path: Path):
     data = json.loads((repo_root() / "config.example.json").read_text(encoding="utf-8"))
-    data["fork_repo"] = "alice/The-Last-Math-Competition"
     data["isolation"] = {
         "enabled": True,
         "triage": False,
@@ -68,7 +67,6 @@ def test_isolation_config_independent_toggles(tmp_path: Path):
     assert "github.com/custom/BlockedRepo" in urls
     assert "evil.example.com" in urls
     assert "github.com/RSI-Labs/The-Last-Math-Competition" in urls
-    assert "github.com/alice/The-Last-Math-Competition" in urls
 
     # Disable block_configured_repos
     data["isolation"]["block_configured_repos"] = False

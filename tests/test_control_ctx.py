@@ -10,6 +10,7 @@ from tlmc.control import register_all
 from tlmc.control.registry import ACTIONS, ControlError
 from tlmc.db.models import Account, AgentRun, AgentStep, Base, Problem, Task
 from tlmc.db.session import session_scope, utcnow
+from tlmc.routing.presets import seed_builtin_routing
 from tlmc.states import LocalStatus, TaskState
 
 _NON_STEP_TABLES = [t for t in Base.metadata.sorted_tables if t.name != "agent_steps"]
@@ -45,6 +46,8 @@ def ctx_env():
                 output_tokens INTEGER,
                 cache_hit_tokens INTEGER,
                 cache_miss_tokens INTEGER,
+                cache_write_30m_tokens INTEGER,
+                cache_write_12h_tokens INTEGER,
                 tsv TEXT
             )
             """
@@ -60,6 +63,7 @@ def _seed_data(engine):
     aid = uuid.uuid4()
     now = utcnow()
     with session_scope(engine) as s:
+        seed_builtin_routing(s)
         s.add(
             Problem(
                 id="00000000001",
@@ -82,8 +86,8 @@ def _seed_data(engine):
             Account(
                 id=aid,
                 name="glm-1",
-                provider="zcode",
-                roles=["prover"],
+                provider_id="zai_sub",
+                auth_method="cli_oauth",
                 encrypted_credentials="enc",
                 credentials_sha256="0" * 64,
             )

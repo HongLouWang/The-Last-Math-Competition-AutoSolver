@@ -4,7 +4,7 @@ import uuid
 import pytest
 
 from tlmc.accounts.crypto import MasterKeyRing, generate_master_key
-from tlmc.accounts.models import ALL_PROVIDERS, CredentialDecryptionError, RuntimeProviderOverlay
+from tlmc.accounts.models import ALL_ROLES, CredentialDecryptionError, RuntimeProviderOverlay
 from tlmc.config import repo_root
 from tlmc.db.models import Account, AgentRun, Round, Task
 
@@ -31,17 +31,7 @@ def test_master_keyring_decrypts_legacy_provider_aad_aliases():
 
 
 def test_account_models_and_orm_columns_include_decoupled_fields():
-    assert set(ALL_PROVIDERS) == {
-        "agy",
-        "claude_sub",
-        "codex_sub",
-        "zai",
-        "minimax",
-        "openai_compat",
-        "anthropic_compat",
-        "gemini_api",
-        "github",
-    }
+    assert set(ALL_ROLES) == {"triage", "prover", "reviewer", "rework"}
     overlay = RuntimeProviderOverlay(
         provider_id="tlmc-runtime",
         protocol="openai_chat",

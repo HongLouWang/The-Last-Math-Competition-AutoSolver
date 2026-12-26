@@ -9,7 +9,7 @@ from datetime import datetime
 
 from sqlalchemy import Engine
 
-from tlmc.config import QuotaRole, Settings
+from tlmc.config import Settings
 from tlmc.db.models import QuotaSnapshot
 from tlmc.db.session import session_scope
 from tlmc.quota.base import QuotaProbe, QuotaProbeError, QuotaReading, QuotaStatus, evaluate
@@ -39,7 +39,7 @@ class QuotaGate:
     def invalidate(self, provider: str) -> None:
         self._rs.r.delete(f"tlmc:cache:quota:{provider}")
 
-    def check(self, provider: str, role: QuotaRole | None = None) -> QuotaStatus:
+    def check(self, provider: str, role: str | None = None) -> QuotaStatus:
         if provider not in self._probes:
             return QuotaStatus(provider, True, [], None, None)
         cfg = self._settings_fn().quota

@@ -27,12 +27,32 @@ def _make_jwt(exp: datetime, sub: str = "user_1") -> str:
 
 def _dummy_account(provider: str) -> AccountRecord:
     return AccountRecord(
-        id=uuid.uuid4(), name=f"{provider}-1", provider=provider, subject=None, roles=["prover"],
-        priority=100, status="active", status_reason=None, cooldown_until=None, consecutive_rate_limits=0,
-        max_concurrent=2, weekly_min=None, five_hour_min=None, daily_token_limit=None,
-        weekly_token_limit=None, daily_request_limit=None, encrypted_credentials="v1:default:a:b",
-        credentials_sha256="0" * 64, credentials_version=1, token_expires_at=None,
-        last_refreshed_at=None, last_quota_at=None, last_used_at=None,
+        id=uuid.uuid4(),
+        name=f"{provider}-1",
+        provider_id=provider,
+        auth_method="cli_oauth",
+        region=None,
+        subject=None,
+        priority=100,
+        status="active",
+        status_reason=None,
+        cooldown_until=None,
+        consecutive_rate_limits=0,
+        max_concurrent=2,
+        weekly_min=None,
+        five_hour_min=None,
+        daily_token_limit=None,
+        weekly_token_limit=None,
+        daily_budget_usd=None,
+        weekly_budget_usd=None,
+        daily_request_limit=None,
+        encrypted_credentials="v1:default:a:b",
+        credentials_sha256="0" * 64,
+        credentials_version=1,
+        token_expires_at=None,
+        last_refreshed_at=None,
+        last_quota_at=None,
+        last_used_at=None,
     )
 
 

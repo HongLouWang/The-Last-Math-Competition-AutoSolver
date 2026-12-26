@@ -1,4 +1,7 @@
 import json
+import os
+import sys
+import time
 import uuid
 from datetime import UTC, timedelta
 from pathlib import Path
@@ -23,12 +26,13 @@ from tlmc.db.models import (
     Problem,
     QuotaSnapshot,
     Round,
-    Submission,
     Task,
 )
 from tlmc.db.session import session_scope, utcnow
 from tlmc.quota.base import QuotaReading
 from tlmc.redis_state import RedisState
+from tlmc.routing.cache import RoutingSnapshotCache
+from tlmc.routing.presets import seed_builtin_routing
 from tlmc.states import LocalStatus, TaskState
 
 _TEST_TABLES = [t for t in Base.metadata.sorted_tables if t.name != "agent_steps"]
@@ -56,15 +60,19 @@ def acct_ctx(tmp_path: Path, monkeypatch):
             for idx in table.indexes:
                 idx_ddl = str(CreateIndex(idx).compile(engine)).replace("tlmc.", "")
                 conn.exec_driver_sql(idx_ddl)
+    with session_scope(engine) as s:
+        seed_builtin_routing(s)
     r = fakeredis.FakeRedis()
     rs = RedisState(r)
     settings = load_settings(repo_root() / "config.example.json")
     return SimpleNamespace(
         engine=engine,
         redis_state=rs,
+        routing_cache=RoutingSnapshotCache(engine, rs),
         settings=settings,
         settings_fn=lambda: settings,
         secrets=None,
+        sandboxes_dir=tmp_path / "accounts",
     )
 
 
@@ -72,9 +80,9 @@ def _seed_account(
     engine,
     *,
     name: str = "glm-1",
-    provider: str = "zcode",
+    provider_id: str = "zai_sub",
+    auth_method: str = "cli_oauth",
     status: str = "active",
-    roles: list[str] | None = None,
     priority: int = 10,
     encrypted_credentials: str = "v1:default:nonce:secret_blob_never_expose",
     metadata_json: dict | None = None,
@@ -85,9 +93,9 @@ def _seed_account(
             Account(
                 id=aid,
                 name=name,
-                provider=provider,
+                provider_id=provider_id,
+                auth_method=auth_method,
                 subject="user@example.com",
-                roles=roles if roles is not None else ["prover"],
                 priority=priority,
                 status=status,
                 max_concurrent=2,
@@ -103,12 +111,9 @@ def _seed_account(
                     metadata_json
                     if metadata_json is not None
                     else {
-                        "auth_mode": "oauth",
-                        "github_id": "alice",
-                        "fork_repo": "alice/tlmc",
-                        "has_zai_api_key": True,
+                        "region": "global",
+                        "has_monitor_api_key": True,
                         "raw_internal_secret": "must_be_filtered",
-                        "ambient_home": "/home/alice/.zcode",
                     }
                 ),
             )
@@ -116,14 +121,14 @@ def _seed_account(
     return aid
 
 
-def test_accounts_list_single_account_fallback_when_empty(acct_ctx):
+def test_accounts_list_empty_when_no_accounts(acct_ctx):
     res = ACTIONS["accounts.list"].handler(acct_ctx, ACTIONS["accounts.list"].model(), "session-1")
-    assert res == {"mode": "single_account", "accounts": []}
+    assert res["accounts"] == []
 
 
 def test_accounts_list_filters_and_zero_secret_without_keyring(acct_ctx):
-    aid1 = _seed_account(acct_ctx.engine, name="glm-1", provider="zcode", status="active", roles=["prover"])
-    _seed_account(acct_ctx.engine, name="codex-1", provider="codex", status="disabled", roles=["reviewer"])
+    aid1 = _seed_account(acct_ctx.engine, name="glm-1", provider_id="zai_sub", status="active")
+    _seed_account(acct_ctx.engine, name="codex-1", provider_id="codex_sub", status="disabled")
     now = utcnow()
     acct_ctx.redis_state.r.hset(
         f"tlmc:acct:usage:{aid1}:day:{now.astimezone(UTC):%Y-%m-%d}",
@@ -136,13 +141,11 @@ def test_accounts_list_filters_and_zero_secret_without_keyring(acct_ctx):
     )
 
     res_all = ACTIONS["accounts.list"].handler(acct_ctx, ACTIONS["accounts.list"].model(), "session-1")
-    assert res_all["mode"] == "managed"
     assert len(res_all["accounts"]) == 2
     dumped = json.dumps(res_all)
     for forbidden in (
         "secret_blob_never_expose",
         "must_be_filtered",
-        "ambient_home",
         "encrypted_credentials",
         "credentials_sha256",
         "credentials_version",
@@ -155,22 +158,12 @@ def test_accounts_list_filters_and_zero_secret_without_keyring(acct_ctx):
     assert glm["week_tokens"] == 5678
     assert glm["day_requests"] == 7
     assert glm["daily_request_limit"] == 100
-    assert glm["metadata"] == {
-        "auth_mode": "oauth",
-        "github_id": "alice",
-        "fork_repo": "alice/tlmc",
-        "has_zai_api_key": True,
-    }
+    assert glm["metadata"] == {"region": "global", "has_monitor_api_key": True}
 
     by_prov = ACTIONS["accounts.list"].handler(
-        acct_ctx, ACTIONS["accounts.list"].model(provider="codex"), "session-1"
+        acct_ctx, ACTIONS["accounts.list"].model(provider_id="codex_sub"), "session-1"
     )
     assert [a["name"] for a in by_prov["accounts"]] == ["codex-1"]
-
-    by_role = ACTIONS["accounts.list"].handler(
-        acct_ctx, ACTIONS["accounts.list"].model(role="prover"), "session-1"
-    )
-    assert [a["name"] for a in by_role["accounts"]] == ["glm-1"]
 
     by_status = ACTIONS["accounts.list"].handler(
         acct_ctx, ACTIONS["accounts.list"].model(status="disabled"), "session-1"
@@ -178,11 +171,11 @@ def test_accounts_list_filters_and_zero_secret_without_keyring(acct_ctx):
     assert [a["name"] for a in by_status["accounts"]] == ["codex-1"]
 
 
-def test_accounts_get_enable_disable_set_limits(acct_ctx):
+def test_accounts_get_enable_disable_update(acct_ctx):
     aid = _seed_account(acct_ctx.engine, name="glm-1", status="cooldown")
     now = utcnow()
     with session_scope(acct_ctx.engine) as s:
-        s.add(QuotaSnapshot(account_id=aid, provider="zcode", window="5h", remaining_fraction=0.75, taken_at=now))
+        s.add(QuotaSnapshot(account_id=aid, provider="zai_sub", window="5h", remaining_fraction=0.75, taken_at=now))
         s.add(Event(type="account_cooldown", payload={"account": "glm-1"}))
         s.add(Event(type="other_event", payload={"account": "someone-else"}))
 
@@ -217,10 +210,9 @@ def test_accounts_get_enable_disable_set_limits(acct_ctx):
     assert ena["account"]["cooldown_until"] is None
     assert ena["account"]["consecutive_rate_limits"] == 0
 
-    # Omitting nullable fields preserves them; explicit null clears them
-    upd = ACTIONS["accounts.set_limits"].handler(
+    upd = ACTIONS["accounts.update"].handler(
         acct_ctx,
-        ACTIONS["accounts.set_limits"].model(
+        ACTIONS["accounts.update"].model(
             name="glm-1",
             priority=5,
             max_concurrent=4,
@@ -238,10 +230,9 @@ def test_accounts_get_enable_disable_set_limits(acct_ctx):
     assert upd["account"]["five_hour_min"] == 0.2
     assert upd["account"]["weekly_token_limit"] == 200000
 
-    # Setting token/request caps to 0 normalizes to None (unlimited)
-    upd_zero = ACTIONS["accounts.set_limits"].handler(
+    upd_zero = ACTIONS["accounts.update"].handler(
         acct_ctx,
-        ACTIONS["accounts.set_limits"].model(
+        ACTIONS["accounts.update"].model(
             name="glm-1",
             daily_token_limit=0,
             weekly_token_limit=0,
@@ -257,49 +248,44 @@ def test_accounts_get_enable_disable_set_limits(acct_ctx):
         ev_types = [e.type for e in s.scalars(select(Event).order_by(Event.id))]
     assert "ctl_accounts_disable" in ev_types
     assert "ctl_accounts_enable" in ev_types
-    assert "ctl_accounts_set_limits" in ev_types
+    assert "ctl_accounts_update" in ev_types
 
 
 def test_accounts_refresh_requires_keyring_and_updates_when_present(acct_ctx, monkeypatch):
-    _seed_account(acct_ctx.engine, name="gh-1", provider="github", roles=["sync", "submit"])
+    _seed_account(acct_ctx.engine, name="zai-1", provider_id="zai_sub", auth_method="coding_plan_key")
 
     with pytest.raises(ControlError) as exc:
-        ACTIONS["accounts.refresh"].handler(acct_ctx, ACTIONS["accounts.refresh"].model(name="gh-1"), "session-1")
+        ACTIONS["accounts.refresh"].handler(acct_ctx, ACTIONS["accounts.refresh"].model(name="zai-1"), "session-1")
     assert exc.value.status == 409
     assert exc.value.code == "no_keyring"
 
-    # Now configure a keyring and fake adapter refresh/probe
     key_b64 = generate_master_key()
     monkeypatch.setenv("TLMC_ACCOUNT_MASTER_KEY", key_b64)
     ring = MasterKeyRing.from_sources(key_b64, None)
     aid = uuid.uuid4()
-    env, sha = ring.encrypt_json(aid, "github", {"token": "ghp_secret", "github_id": "bob"})
+    env, sha = ring.encrypt_json(aid, "zai_sub", {"api_key": "zai_secret", "monitor_api_key": "zai_secret"})
     with session_scope(acct_ctx.engine) as s:
         s.add(
             Account(
                 id=aid,
-                name="gh-real",
-                provider="github",
-                roles=["sync"],
+                name="zai-real",
+                provider_id="zai_sub",
+                auth_method="coding_plan_key",
                 encrypted_credentials=env,
                 credentials_sha256=sha,
-                metadata_json={"github_id": "bob"},
+                metadata_json={"region": "global"},
             )
         )
 
-    class _FakeGithubAdapter:
-        provider = "github"
+    class _FakeZaiAdapter:
+        provider = "zai_sub"
 
         def refresh_if_needed(self, account, home, creds, now, lead_s=900, force=False):
             new_exp = now + timedelta(days=7)
-            return RefreshOutcome(
-                refreshed=True,
-                credentials={**creds, "rotated": True},
-                token_expires_at=new_exp,
-            )
+            return RefreshOutcome(refreshed=True, credentials={**creds, "rotated": True}, token_expires_at=new_exp)
 
         def probe_quota(self, account, home, creds):
-            return [QuotaReading(provider="github", window="core", remaining=0.92, reset_at=None)]
+            return [QuotaReading(provider="zai_sub", window="5h", remaining=0.92, reset_at=None)]
 
         def infer_expiry(self, creds):
             return None
@@ -308,23 +294,25 @@ def test_accounts_refresh_requires_keyring_and_updates_when_present(acct_ctx, mo
             return "bob"
 
     from tlmc.accounts.pool import AccountPool
-    from tlmc.paths import accounts_dir
 
+    fake_adapter = _FakeZaiAdapter()
     pool = AccountPool(
         engine=acct_ctx.engine,
         settings_fn=acct_ctx.settings_fn,
         redis_state=acct_ctx.redis_state,
         keyring=ring,
-        adapters={"github": _FakeGithubAdapter()},
-        sandboxes_dir=accounts_dir(),
+        sandboxes_dir=acct_ctx.sandboxes_dir,
+        routing_cache=acct_ctx.routing_cache,
+        adapter_resolver=lambda _psnap: fake_adapter,
     )
-    monkeypatch.setattr("tlmc.control.accounts_ops.build_account_pool", lambda _ctx: pool)
+    monkeypatch.setattr("tlmc.control.accounts_ops._pool_for", lambda _ctx: pool)
+    monkeypatch.setattr("tlmc.control.accounts_ops.resolve_adapter", lambda _psnap: fake_adapter)
 
-    res = ACTIONS["accounts.refresh"].handler(acct_ctx, ACTIONS["accounts.refresh"].model(name="gh-real"), "session-1")
+    res = ACTIONS["accounts.refresh"].handler(acct_ctx, ACTIONS["accounts.refresh"].model(name="zai-real"), "session-1")
     assert res["refreshed"] is True
-    assert res["account"]["name"] == "gh-real"
+    assert res["account"]["name"] == "zai-real"
     assert res["readings"][0]["remaining"] == pytest.approx(0.92)
-    assert "ghp_secret" not in json.dumps(res)
+    assert "zai_secret" not in json.dumps(res)
 
     with session_scope(acct_ctx.engine) as s:
         ev_types = [e.type for e in s.scalars(select(Event))]
@@ -332,10 +320,8 @@ def test_accounts_refresh_requires_keyring_and_updates_when_present(acct_ctx, mo
 
 
 def test_accounts_remove_respects_pinned_tasks_and_nulls_fks(acct_ctx):
-    aid = _seed_account(acct_ctx.engine, name="glm-1", provider="zcode")
-    from tlmc.paths import accounts_dir
-
-    sbx_dir = accounts_dir() / "zcode" / str(aid)
+    aid = _seed_account(acct_ctx.engine, name="glm-1", provider_id="zai_sub", auth_method="cli_oauth")
+    sbx_dir = acct_ctx.sandboxes_dir / "zai_sub" / str(aid)
     (sbx_dir / "home").mkdir(parents=True, exist_ok=True)
     (sbx_dir / "home" / "dummy.txt").write_text("x", encoding="utf-8")
 
@@ -350,17 +336,16 @@ def test_accounts_remove_respects_pinned_tasks_and_nulls_fks(acct_ctx):
                 last_synced_at=utcnow(),
             )
         )
-        t = Task(id=tid, problem_id="00000000001", state=TaskState.PROVING, prover_account_id=aid)
+        t = Task(id=tid, problem_id="00000000001", state=TaskState.PROVING, pinned_account_id=aid, affinity_account_id=aid)
         s.add(t)
         s.add(Round(task_id=tid, n=1, reviewer_account_id=aid))
         s.add(AgentRun(task_id=tid, account_id=aid, agent="zcode", role="prover", command=[], started_at=utcnow()))
-        s.add(QuotaSnapshot(account_id=aid, provider="zcode", window="5h", remaining_fraction=0.5))
-        s.add(Submission(task_id=tid, problem_id="00000000001", account_id=aid, branch="b1", submission_dir="d1"))
+        s.add(QuotaSnapshot(account_id=aid, provider="zai_sub", window="5h", remaining_fraction=0.5))
 
     with pytest.raises(ControlError) as exc:
         ACTIONS["accounts.remove"].handler(acct_ctx, ACTIONS["accounts.remove"].model(name="glm-1"), "session-1")
     assert exc.value.status == 409
-    assert exc.value.code == "pinned_tasks"
+    assert exc.value.code == "in_use"
     assert sbx_dir.exists()
 
     rem = ACTIONS["accounts.remove"].handler(
@@ -374,11 +359,11 @@ def test_accounts_remove_respects_pinned_tasks_and_nulls_fks(acct_ctx):
 
     with session_scope(acct_ctx.engine) as s:
         assert s.scalar(select(Account).where(Account.name == "glm-1")) is None
-        assert s.get(Task, tid).prover_account_id is None
+        assert s.get(Task, tid).pinned_account_id is None
+        assert s.get(Task, tid).affinity_account_id is None
         assert s.scalar(select(Round).where(Round.task_id == tid)).reviewer_account_id is None
         assert s.scalar(select(AgentRun).where(AgentRun.task_id == tid)).account_id is None
         assert s.scalar(select(QuotaSnapshot)).account_id is None
-        assert s.scalar(select(Submission).where(Submission.task_id == tid)).account_id is None
         assert any(e.type == "ctl_accounts_remove" for e in s.scalars(select(Event)))
 
 
@@ -388,7 +373,7 @@ def test_accounts_action_kinds_and_edge_cases(acct_ctx, monkeypatch):
         "accounts.enable",
         "accounts.disable",
         "accounts.refresh",
-        "accounts.set_limits",
+        "accounts.update",
         "accounts.remove",
     }
     for name in expected_reads:
@@ -396,18 +381,16 @@ def test_accounts_action_kinds_and_edge_cases(acct_ctx, monkeypatch):
     for name in expected_writes:
         assert ACTIONS[name].kind == "write"
 
-    # Managed mode preserved even when filter matches nothing
-    _seed_account(acct_ctx.engine, name="glm-1", provider="zcode", status="active")
+    _seed_account(acct_ctx.engine, name="glm-1", provider_id="zai_sub", status="active")
     empty_filtered = ACTIONS["accounts.list"].handler(
-        acct_ctx, ACTIONS["accounts.list"].model(provider="agy"), "session-1"
+        acct_ctx, ACTIONS["accounts.list"].model(provider_id="agy"), "session-1"
     )
-    assert empty_filtered == {"mode": "managed", "accounts": []}
+    assert empty_filtered["accounts"] == []
 
-    # 404 on missing account across write actions
     for act_name, kwargs in (
         ("accounts.enable", {"name": "missing"}),
         ("accounts.disable", {"name": "missing"}),
-        ("accounts.set_limits", {"name": "missing", "priority": 1}),
+        ("accounts.update", {"name": "missing", "priority": 1}),
         ("accounts.remove", {"name": "missing"}),
     ):
         with pytest.raises(ControlError) as exc404:
@@ -415,62 +398,58 @@ def test_accounts_action_kinds_and_edge_cases(acct_ctx, monkeypatch):
         assert exc404.value.status == 404
         assert exc404.value.code == "not_found"
 
-    # Explicit null on non-nullable fields rejected with 422
-    for field_kwargs in (
-        {"roles": None},
-        {"priority": None},
-        {"max_concurrent": None},
-    ):
+    for field_kwargs in ({"priority": None}, {"max_concurrent": None}):
         with pytest.raises(ControlError) as exc422:
-            ACTIONS["accounts.set_limits"].handler(
-                acct_ctx, ACTIONS["accounts.set_limits"].model(name="glm-1", **field_kwargs), "session-1"
+            ACTIONS["accounts.update"].handler(
+                acct_ctx, ACTIONS["accounts.update"].model(name="glm-1", **field_kwargs), "session-1"
             )
         assert exc422.value.status == 422
         assert exc422.value.code == "invalid_body"
 
-    # AuthRevokedError during refresh marks needs_reauth and raises 409 auth_revoked
     key_b64 = generate_master_key()
     ring = MasterKeyRing.from_sources(key_b64, None)
     aid = uuid.uuid4()
-    env, sha = ring.encrypt_json(aid, "github", {"token": "revoked"})
+    env, sha = ring.encrypt_json(aid, "zai_sub", {"api_key": "revoked"})
     with session_scope(acct_ctx.engine) as s:
         s.add(
             Account(
                 id=aid,
-                name="gh-revoked",
-                provider="github",
-                roles=["sync"],
+                name="zai-revoked",
+                provider_id="zai_sub",
+                auth_method="coding_plan_key",
                 encrypted_credentials=env,
                 credentials_sha256=sha,
             )
         )
 
     class _RevokedAdapter:
-        provider = "github"
+        provider = "zai_sub"
 
         def refresh_if_needed(self, account, home, creds, now, lead_s=900, force=False):
             raise AuthRevokedError("401 bad credentials")
 
     from tlmc.accounts.pool import AccountPool
-    from tlmc.paths import accounts_dir
 
+    revoked_adapter = _RevokedAdapter()
     pool = AccountPool(
         engine=acct_ctx.engine,
         settings_fn=acct_ctx.settings_fn,
         redis_state=acct_ctx.redis_state,
         keyring=ring,
-        adapters={"github": _RevokedAdapter()},
-        sandboxes_dir=accounts_dir(),
+        sandboxes_dir=acct_ctx.sandboxes_dir,
+        routing_cache=acct_ctx.routing_cache,
+        adapter_resolver=lambda _psnap: revoked_adapter,
     )
-    monkeypatch.setattr("tlmc.control.accounts_ops.build_account_pool", lambda _ctx: pool)
+    monkeypatch.setattr("tlmc.control.accounts_ops._pool_for", lambda _ctx: pool)
+    monkeypatch.setattr("tlmc.control.accounts_ops.resolve_adapter", lambda _psnap: revoked_adapter)
     with pytest.raises(ControlError) as exc_rev:
         ACTIONS["accounts.refresh"].handler(
-            acct_ctx, ACTIONS["accounts.refresh"].model(name="gh-revoked"), "session-1"
+            acct_ctx, ACTIONS["accounts.refresh"].model(name="zai-revoked"), "session-1"
         )
     assert exc_rev.value.status == 409
     assert exc_rev.value.code == "auth_revoked"
     with session_scope(acct_ctx.engine) as s:
-        row = s.scalar(select(Account).where(Account.name == "gh-revoked"))
+        row = s.scalar(select(Account).where(Account.name == "zai-revoked"))
         assert row.status == "needs_reauth"
 
 
@@ -498,7 +477,6 @@ def test_accounts_import_ambient_and_hot_reload_keyring(acct_ctx, tmp_path: Path
             {
                 "pg_url": "postgresql://u:p@127.0.0.1:5432/db",
                 "redis_url": "redis://127.0.0.1:6379/0",
-                "github_token": "ghp_secret_ambient",
             }
         ),
         encoding="utf-8",
@@ -517,33 +495,26 @@ def test_accounts_import_ambient_and_hot_reload_keyring(acct_ctx, tmp_path: Path
         lambda self, acct, home, creds: [QuotaReading("agy", "5h", 0.88, None)],
     )
     monkeypatch.setattr(
-        "tlmc.accounts.adapters.github.GitHubAdapter.probe_quota",
-        lambda self, acct, home, creds: [QuotaReading("github", "1h_core", 0.95, None)],
-    )
-
-    monkeypatch.setattr(
         "tlmc.accounts.adapters.codex.CodexAdapter.probe_quota",
         lambda self, acct, home, creds: [QuotaReading("codex_sub", "5h", 0.90, None), QuotaReading("codex_sub", "weekly", 0.90, None)],
     )
     res = ACTIONS["accounts.import_ambient"].handler(
         acct_ctx, ACTIONS["accounts.import_ambient"].model(prefix="amb", overwrite=True), "session-1"
     )
-    assert res["mode"] == "managed"
-    assert res["count"] == 4
+    assert res["count"] == 3
     names = {a["name"] for a in res["imported"]}
-    assert names == {"amb-zai", "amb-agy", "amb-codex", "amb-github"}
+    assert names == {"amb-zai", "amb-agy", "amb-codex"}
 
-    # Ensure account_master_key was auto-generated and hot-reloaded without process restart
     saved_sk = json.loads(sk_path.read_text(encoding="utf-8"))
     assert saved_sk.get("account_master_key")
     assert build_keyring(acct_ctx) is not None
 
     dumped = json.dumps(res)
-    for secret in ("enc_secret", "tok_secret", "at_secret", "rt_secret", "ghp_secret_ambient"):
+    for secret in ("enc_secret", "tok_secret", "at_secret", "rt_secret"):
         assert secret not in dumped
 
 
-def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx, tmp_path: Path, monkeypatch):
+def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx, tmp_path: Path):
     sk_path = tmp_path / "SK" / "sk.json"
     sk_path.parent.mkdir(parents=True)
     sk_path.write_text(
@@ -551,93 +522,73 @@ def test_accounts_create_direct_all_supported_providers_and_validation(acct_ctx,
         encoding="utf-8",
     )
     acct_ctx.secrets_path = sk_path
-    monkeypatch.setattr(
-        "tlmc.accounts.adapters.github.GitHubAdapter.probe_quota",
-        lambda self, acct, home, creds: [QuotaReading("github", "1h_core", 0.91, None)],
+
+    # Register a custom metered_api provider
+    ACTIONS["providers.create"].handler(
+        acct_ctx,
+        ACTIONS["providers.create"].model(
+            id="deepseek",
+            display_name="DeepSeek",
+            protocol="openai_chat",
+            base_url="https://api.deepseek.com/v1",
+        ),
+        "session-1",
     )
 
-    # Reserved / invalid names rejected with 422
     for bad_name in ("import-ambient", "refresh-all", "login", "bad name!"):
         with pytest.raises(ControlError) as exc:
             ACTIONS["accounts.create"].handler(
                 acct_ctx,
-                ACTIONS["accounts.create"].model(name=bad_name, provider="openai_compat", api_key="sk-1"),
+                ACTIONS["accounts.create"].model(name=bad_name, provider_id="deepseek", api_key="sk-1"),
                 "session-1",
             )
         assert exc.value.status == 422
 
-    # Proprietary subscription providers reject API key creation with 422
     for sub_prov in ("agy", "codex_sub", "claude_sub"):
         with pytest.raises(ControlError) as exc_sub:
             ACTIONS["accounts.create"].handler(
                 acct_ctx,
-                ACTIONS["accounts.create"].model(name=f"bad-{sub_prov}", provider=sub_prov, api_key="k"),
+                ACTIONS["accounts.create"].model(name=f"bad-{sub_prov}", provider_id=sub_prov, api_key="k"),
                 "session-1",
             )
         assert exc_sub.value.status == 422
 
-    # Create github, claude_sub (oauth_token), minimax, openai_compat
-    gh_res = ACTIONS["accounts.create"].handler(
-        acct_ctx,
-        ACTIONS["accounts.create"].model(
-            name="gh-web",
-            provider="github",
-            api_key="ghp_super_secret",
-            github_id="bob",
-            fork_repo="bob/tlmc",
-        ),
-        "session-1",
-    )
-    assert gh_res["account"]["roles"] == ["sync", "submit"]
-    assert gh_res["account"]["metadata"] == {"github_id": "bob", "fork_repo": "bob/tlmc"}
-
     cc_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
-        ACTIONS["accounts.create"].model(
-            name="cc-oauth",
-            provider="claude_sub",
-            oauth_token="claude-oauth-secret",
-        ),
+        ACTIONS["accounts.create"].model(name="cc-oauth", provider_id="claude_sub", oauth_token="claude-oauth-secret"),
         "session-1",
     )
-    assert cc_res["account"]["metadata"]["auth_mode"] == "oauth_token"
+    assert cc_res["account"]["auth_method"] == "cli_oauth"
 
     mc_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
-        ACTIONS["accounts.create"].model(name="mc-api", provider="minimax", api_key="mm-secret"),
+        ACTIONS["accounts.create"].model(name="mc-plan", provider_id="minimax_sub", coding_plan_key="mm-secret"),
         "session-1",
     )
-    assert mc_res["account"]["provider"] == "minimax"
+    assert mc_res["account"]["provider_id"] == "minimax_sub"
+    assert mc_res["account"]["auth_method"] == "coding_plan_key"
 
-    oc_res = ACTIONS["accounts.create"].handler(
+    ds_res = ACTIONS["accounts.create"].handler(
         acct_ctx,
-        ACTIONS["accounts.create"].model(
-            name="oc-api",
-            provider="openai_compat",
-            api_key="oc-secret",
-            base_url="https://api.deepseek.com/v1",
-            models=["deepseek-reasoner"],
-        ),
+        ACTIONS["accounts.create"].model(name="ds-api", provider_id="deepseek", api_key="ds-secret"),
         "session-1",
     )
-    assert oc_res["account"]["provider"] == "openai_compat"
-    assert oc_res["account"]["compatible_agents"] == ["mcode", "opencode", "zcode"]
+    assert ds_res["account"]["provider_id"] == "deepseek"
+    assert ds_res["account"]["compatible_agents"] == ["mcode", "opencode", "zcode"]
 
-    # Duplicate without overwrite -> 409 already_exists
     with pytest.raises(ControlError) as exc_dup:
         ACTIONS["accounts.create"].handler(
             acct_ctx,
-            ACTIONS["accounts.create"].model(name="oc-api", provider="openai_compat", api_key="sk-new"),
+            ACTIONS["accounts.create"].model(name="ds-api", provider_id="deepseek", api_key="sk-new"),
             "session-1",
         )
     assert exc_dup.value.status == 409
     assert exc_dup.value.code == "already_exists"
 
-    # Verify zero secrets leaked in responses or Event log
     with session_scope(acct_ctx.engine) as s:
         ev_dump = json.dumps([e.payload for e in s.scalars(select(Event))])
-    all_dump = ev_dump + json.dumps([gh_res, cc_res, mc_res, oc_res])
-    for secret in ("ghp_super_secret", "claude-oauth-secret", "mm-secret", "oc-secret"):
+    all_dump = ev_dump + json.dumps([cc_res, mc_res, ds_res])
+    for secret in ("claude-oauth-secret", "mm-secret", "ds-secret"):
         assert secret not in all_dump
 
 
@@ -645,85 +596,81 @@ def test_accounts_refresh_all_and_fast_snapshot_read(acct_ctx, monkeypatch):
     key_b64 = generate_master_key()
     ring = MasterKeyRing.from_sources(key_b64, None)
     aid1, aid2 = uuid.uuid4(), uuid.uuid4()
-    env1, sha1 = ring.encrypt_json(aid1, "github", {"token": "tok1", "github_id": "u1"})
-    env2, sha2 = ring.encrypt_json(aid2, "github", {"token": "tok2", "github_id": "u2"})
+    env1, sha1 = ring.encrypt_json(aid1, "zai_sub", {"api_key": "tok1"})
+    env2, sha2 = ring.encrypt_json(aid2, "zai_sub", {"api_key": "tok2"})
     with session_scope(acct_ctx.engine) as s:
         s.add(
             Account(
                 id=aid1,
-                name="gh-ok",
-                provider="github",
-                roles=["sync"],
+                name="zai-ok",
+                provider_id="zai_sub",
+                auth_method="coding_plan_key",
                 encrypted_credentials=env1,
                 credentials_sha256=sha1,
-                metadata_json={"github_id": "u1"},
             )
         )
         s.add(
             Account(
                 id=aid2,
-                name="gh-bad",
-                provider="github",
-                roles=["sync"],
+                name="zai-bad",
+                provider_id="zai_sub",
+                auth_method="coding_plan_key",
                 encrypted_credentials=env2,
                 credentials_sha256=sha2,
-                metadata_json={"github_id": "u2"},
             )
         )
 
-    class _MixedGithubAdapter:
-        provider = "github"
+    class _MixedAdapter:
+        provider = "zai_sub"
 
         def refresh_if_needed(self, account, home, creds, now, lead_s=900, force=False):
-            if account.name == "gh-bad":
+            if account.name == "zai-bad":
                 raise AuthRevokedError("token revoked")
             return RefreshOutcome(True, {**creds, "r": 1}, now + timedelta(days=5), "u1")
 
         def probe_quota(self, account, home, creds):
-            return [QuotaReading("github", "1h_core", 0.88, None)]
+            return [QuotaReading("zai_sub", "5h", 0.88, None)]
 
         def infer_expiry(self, creds):
             return None
 
         def infer_subject(self, creds):
-            return creds.get("github_id")
+            return "u1"
 
     from tlmc.accounts.pool import AccountPool
-    from tlmc.paths import accounts_dir
 
+    mixed_adapter = _MixedAdapter()
     pool = AccountPool(
         engine=acct_ctx.engine,
         settings_fn=acct_ctx.settings_fn,
         redis_state=acct_ctx.redis_state,
         keyring=ring,
-        adapters={"github": _MixedGithubAdapter()},
-        sandboxes_dir=accounts_dir(),
+        sandboxes_dir=acct_ctx.sandboxes_dir,
+        routing_cache=acct_ctx.routing_cache,
+        adapter_resolver=lambda _psnap: mixed_adapter,
     )
-    monkeypatch.setattr("tlmc.control.accounts_ops.build_account_pool", lambda _ctx: pool)
+    monkeypatch.setattr("tlmc.control.accounts_ops._pool_for", lambda _ctx: pool)
+    monkeypatch.setattr("tlmc.control.accounts_ops.resolve_adapter", lambda _psnap: mixed_adapter)
 
     res = ACTIONS["accounts.refresh_all"].handler(acct_ctx, ACTIONS["accounts.refresh_all"].model(), "session-1")
     assert res["refreshed_count"] == 1
     assert len(res["errors"]) == 1
-    assert res["errors"][0]["name"] == "gh-bad"
-    ok_acct = next(a for a in res["accounts"] if a["name"] == "gh-ok")
+    assert res["errors"][0]["name"] == "zai-bad"
+    ok_acct = next(a for a in res["accounts"] if a["name"] == "zai-ok")
     assert ok_acct["readings"][0]["remaining"] == pytest.approx(0.88)
 
-    # Clear Redis cache and verify accounts.list reads recent QuotaSnapshot without live probe
     acct_ctx.redis_state.r.delete(f"tlmc:cache:quota:acct:{aid1}")
     monkeypatch.setattr(
-        _MixedGithubAdapter,
+        _MixedAdapter,
         "probe_quota",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should use DB snapshot")),
     )
     listed = ACTIONS["accounts.list"].handler(acct_ctx, ACTIONS["accounts.list"].model(), "session-1")
-    ok_listed = next(a for a in listed["accounts"] if a["name"] == "gh-ok")
+    ok_listed = next(a for a in listed["accounts"] if a["name"] == "zai-ok")
     assert ok_listed["readings"][0]["remaining"] == pytest.approx(0.88)
 
 
 def test_accounts_login_headless_session_lifecycle(acct_ctx, tmp_path: Path, monkeypatch):
-    import sys
-    import time
-
     from tlmc.accounts.login_sessions import LoginSessionManager
 
     sk_path = tmp_path / "SK" / "sk.json"
@@ -767,8 +714,6 @@ else:
         arg = "interactive" if target != "hang" else "hang"
         return [sys.executable, str(helper_script), arg], env
 
-    import os
-
     mgr = LoginSessionManager(tmp_path / "staging", cmd_builder=_fake_cmd_builder)
     acct_ctx.login_sessions = mgr
     monkeypatch.setattr(
@@ -779,7 +724,7 @@ else:
     try:
         started = ACTIONS["accounts.login.start"].handler(
             acct_ctx,
-            ACTIONS["accounts.login.start"].model(name="agy-web", provider="agy"),
+            ACTIONS["accounts.login.start"].model(name="agy-web", provider_id="agy"),
             "session-1",
         )
         assert started["state"] == "running"
@@ -812,10 +757,9 @@ else:
         assert done["account"]["name"] == "agy-web"
         assert done["account"]["subject"] == "web@example.com"
 
-        # Test cancel path
         hang = ACTIONS["accounts.login.start"].handler(
             acct_ctx,
-            ACTIONS["accounts.login.start"].model(name="mm-hang", provider="minimax", target="hang"),
+            ACTIONS["accounts.login.start"].model(name="mm-hang", provider_id="minimax_sub", target="hang"),
             "session-1",
         )
         cancelled = ACTIONS["accounts.login.cancel"].handler(
@@ -825,7 +769,6 @@ else:
         )
         assert cancelled["state"] == "cancelled"
 
-        # Auth code must never be stored in Event log
         with session_scope(acct_ctx.engine) as s:
             assert "my-secret-auth-code" not in json.dumps([e.payload for e in s.scalars(select(Event))])
     finally:
