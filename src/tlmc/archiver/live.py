@@ -35,37 +35,68 @@ def _since_ms(since: datetime | None) -> int:
     return max(0, int(since.timestamp() * 1000) - 5_000) if since is not None else 0
 
 
+def _until_ms(until: datetime | None) -> int | None:
+    return int(until.timestamp() * 1000) + 5_000 if until is not None else None
+
+
 def _read_sqlite_session(
     db: Path,
     session_id: str | None,
     cwd: Path | None,
     since: datetime | None,
+    *,
+    exclude_session_ids: set[str] | None = None,
+    until: datetime | None = None,
 ) -> tuple[str | None, list[Step], TokenUsage]:
     if not db.is_file():
         return session_id, [], TokenUsage()
     since_ms = _since_ms(since)
+    until_ms = _until_ms(until)
+    excluded = exclude_session_ids or set()
     with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=SQLITE_RO_TIMEOUT_S)) as conn:
         sid = session_id
         if not sid and cwd is not None:
-            row = conn.execute(
-                "select id from session where directory = ? and time_updated >= ? "
-                "order by time_updated desc limit 1",
-                (str(cwd), max(0, since_ms - 60_000)),
-            ).fetchone()
-            if row:
-                sid = str(row[0])
+            if until_ms is not None:
+                rows = conn.execute(
+                    "select id from session where directory = ? and time_updated >= ? and time_updated <= ? "
+                    "order by time_updated desc",
+                    (str(cwd), max(0, since_ms - 60_000), until_ms),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "select id from session where directory = ? and time_updated >= ? "
+                    "order by time_updated desc",
+                    (str(cwd), max(0, since_ms - 60_000)),
+                ).fetchall()
+            for row in rows:
+                cand = str(row[0])
+                if cand not in excluded:
+                    sid = cand
+                    break
         if not sid:
             return None, [], TokenUsage()
-        msgs = conn.execute(
-            "select id, time_created, data from message where session_id = ? and time_created >= ? "
-            "order by time_created, id",
-            (sid, since_ms),
-        ).fetchall()
-        parts = conn.execute(
-            "select id, message_id, time_created, data from part where session_id = ? and time_created >= ? "
-            "order by time_created, id",
-            (sid, since_ms),
-        ).fetchall()
+        if until_ms is not None:
+            msgs = conn.execute(
+                "select id, time_created, data from message where session_id = ? and time_created >= ? and time_created <= ? "
+                "order by time_created, id",
+                (sid, since_ms, until_ms),
+            ).fetchall()
+            parts = conn.execute(
+                "select id, message_id, time_created, data from part where session_id = ? and time_created >= ? and time_created <= ? "
+                "order by time_created, id",
+                (sid, since_ms, until_ms),
+            ).fetchall()
+        else:
+            msgs = conn.execute(
+                "select id, time_created, data from message where session_id = ? and time_created >= ? "
+                "order by time_created, id",
+                (sid, since_ms),
+            ).fetchall()
+            parts = conn.execute(
+                "select id, message_id, time_created, data from part where session_id = ? and time_created >= ? "
+                "order by time_created, id",
+                (sid, since_ms),
+            ).fetchall()
 
     roles: dict[str, str | None] = {}
     for mid, _ts, data in msgs:
@@ -113,7 +144,13 @@ def _resolve_log_dir(run: AgentRun, cwd: Path | None) -> Path | None:
     return cwd / ".tlmc" / "logs"
 
 
-def read_live_trace(run: AgentRun, roots: ArchiveRoots) -> LiveTrace:
+def read_live_trace(
+    run: AgentRun,
+    roots: ArchiveRoots,
+    *,
+    exclude_session_ids: set[str] | None = None,
+    until: datetime | None = None,
+) -> LiveTrace:
     """Best-effort, read-only extraction of steps for an active or unarchived AgentRun."""
     cwd = Path(run.cwd) if run.cwd else None
     sbx_home = (
@@ -134,7 +171,14 @@ def read_live_trace(run: AgentRun, roots: ArchiveRoots) -> LiveTrace:
             for db in candidates:
                 if not db.is_file():
                     continue
-                sid, steps, tok = _read_sqlite_session(db, run.session_id, cwd, run.started_at)
+                sid, steps, tok = _read_sqlite_session(
+                    db,
+                    run.session_id,
+                    cwd,
+                    run.started_at,
+                    exclude_session_ids=exclude_session_ids,
+                    until=until,
+                )
                 if sid or steps:
                     return LiveTrace(
                         steps=steps,
@@ -154,7 +198,14 @@ def read_live_trace(run: AgentRun, roots: ArchiveRoots) -> LiveTrace:
             )
             db = oc_data / "opencode.db"
             if db.is_file():
-                sid, steps, tok = _read_sqlite_session(db, run.session_id, cwd, run.started_at)
+                sid, steps, tok = _read_sqlite_session(
+                    db,
+                    run.session_id,
+                    cwd,
+                    run.started_at,
+                    exclude_session_ids=exclude_session_ids,
+                    until=until,
+                )
                 if steps:
                     return LiveTrace(
                         steps=steps,

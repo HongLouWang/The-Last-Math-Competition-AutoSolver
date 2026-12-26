@@ -342,3 +342,260 @@ def test_worker_creates_active_run_before_agent_finishes(live_env, tmp_path: Pat
         assert finished.session_id == "sess-obs"
         assert finished.input_tokens == 10
     assert redis_fake.enqueued == [{"agent_run_id": run_id}]
+
+
+def test_ctx_runs_does_not_mark_orphaned_run_running_or_leak_live_trace(live_env, tmp_path: Path):
+    now = utcnow()
+    tid = uuid.uuid4()
+    ws = tmp_path / "runs" / "000000000063" / str(tid)
+    ws.mkdir(parents=True)
+    new_start = now + timedelta(minutes=3)
+    _create_zcode_db(ws / ".tlmc" / "zcode-db.sqlite", "sess-new-run", ws, int(new_start.timestamp() * 1000))
+
+    with session_scope(live_env.engine) as s:
+        s.add(
+            Problem(
+                id="000000000063",
+                statement_md="stmt",
+                statement_sha256="d" * 64,
+                local_status=LocalStatus.in_progress,
+                last_synced_at=now,
+            )
+        )
+        s.add(Task(id=tid, problem_id="000000000063", state=TaskState.PROVING, workspace_path=str(ws)))
+        orphan = AgentRun(
+            task_id=tid,
+            round_n=1,
+            agent="zcode",
+            role="prover",
+            session_id=None,
+            command=[],
+            cwd=str(ws),
+            started_at=now,
+            ended_at=None,
+            archived=False,
+        )
+        active = AgentRun(
+            task_id=tid,
+            round_n=1,
+            agent="zcode",
+            role="prover",
+            session_id=None,
+            command=[],
+            cwd=str(ws),
+            started_at=new_start,
+            ended_at=None,
+            archived=False,
+        )
+        s.add_all([orphan, active])
+        s.flush()
+        orphan_id, active_id = orphan.id, active.id
+
+    runs_spec = ACTIONS["ctx.runs"]
+    runs_out = runs_spec.handler(live_env, runs_spec.model(task_id=str(tid)), "tester")
+    by_id = {item["id"]: item for item in runs_out["items"]}
+
+    assert by_id[active_id]["running"] is True
+    assert by_id[active_id]["live"] is True
+    assert by_id[active_id]["step_count"] > 0
+    assert by_id[active_id]["input_tokens"] == 120
+
+    assert by_id[orphan_id]["running"] is False
+    assert by_id[orphan_id]["live"] is False
+    assert by_id[orphan_id]["step_count"] == 0
+    assert by_id[orphan_id]["input_tokens"] is None
+
+    steps_spec = ACTIONS["ctx.steps"]
+    orphan_steps = steps_spec.handler(live_env, steps_spec.model(run_id=orphan_id), "tester")
+    assert orphan_steps["run"]["running"] is False
+    assert orphan_steps["items"] == []
+
+    # Once the task finishes, no run should be reported as running even if ended_at is NULL.
+    with session_scope(live_env.engine) as s:
+        t = s.get(Task, tid)
+        t.state = TaskState.UNPROVABLE
+        t.finished_at = new_start + timedelta(minutes=2)
+
+    runs_after = runs_spec.handler(live_env, runs_spec.model(task_id=str(tid)), "tester")
+    assert all(item["running"] is False for item in runs_after["items"])
+
+
+def test_worker_closes_orphaned_run_and_clips_long_failure_code(live_env, tmp_path: Path):
+    from tlmc.agents.base import FailureKind
+
+    now = utcnow()
+    tid = uuid.uuid4()
+    ws = tmp_path / "runs" / "000000000064" / str(tid)
+    ws.mkdir(parents=True)
+
+    long_code = "unknown_parameter_" + ("x" * 80)
+
+    class FailingProver:
+        name = "zcode"
+
+        def run(self, req: AgentRequest) -> AgentResult:
+            return AgentResult(
+                agent="zcode",
+                command=["zcode", "-p", "..."],
+                exit_code=1,
+                session_id="sess-fail",
+                failure=FailureKind.crash,
+                failure_code=long_code,
+                reset_at=None,
+                output_text="",
+                started_at=now,
+                ended_at=utcnow(),
+            )
+
+    class FakeRedis:
+        def __init__(self):
+            self.enqueued: list[dict] = []
+
+        def archive_enqueue(self, payload: dict) -> None:
+            self.enqueued.append(payload)
+
+    class FakeQuota:
+        def check(self, *_a, **_kw):
+            return SimpleNamespace(ok=True, reason="", resume_after=None)
+
+    with session_scope(live_env.engine) as s:
+        s.add(
+            Problem(
+                id="000000000064",
+                statement_md="stmt",
+                statement_sha256="e" * 64,
+                local_status=LocalStatus.in_progress,
+                last_synced_at=now,
+            )
+        )
+        s.add(Task(id=tid, problem_id="000000000064", state=TaskState.PROVING, workspace_path=str(ws)))
+        orphan = AgentRun(
+            task_id=tid,
+            round_n=1,
+            agent="zcode",
+            role="prover",
+            session_id=None,
+            command=[],
+            cwd=str(ws),
+            started_at=now - timedelta(minutes=5),
+            ended_at=None,
+            archived=False,
+        )
+        s.add(orphan)
+        s.flush()
+        orphan_id = orphan.id
+
+    redis_fake = FakeRedis()
+    deps = WorkerDeps(
+        engine=live_env.engine,
+        settings_fn=live_env.settings_fn,
+        redis_state=redis_fake,
+        prover=FailingProver(),
+        reviewer=FailingProver(),
+        quota=FakeQuota(),
+        checker=lambda *_a: SimpleNamespace(ok=True, to_dict=lambda: {}, feedback=lambda: ""),
+        submitter=None,
+        lean_template=tmp_path / "tpl",
+        runs_base=tmp_path / "runs",
+        reviews_base=tmp_path / "reviews",
+        archive_base=tmp_path / "archive",
+        rules_md="",
+    )
+    worker = Worker(tid, deps)
+    with session_scope(live_env.engine) as s:
+        task = s.get(Task, tid)
+    worker._prove(task)
+
+    with session_scope(live_env.engine) as s:
+        runs = list(s.scalars(select(AgentRun).where(AgentRun.task_id == tid).order_by(AgentRun.id.asc())))
+    assert len(runs) == 2
+    old_run, new_run = runs
+    assert old_run.id == orphan_id
+    assert old_run.ended_at is not None
+    assert old_run.failure_kind == "crash"
+    assert old_run.failure_code == "worker_lost"
+
+    assert new_run.ended_at is not None
+    assert new_run.failure_code == long_code[:64]
+    assert len(new_run.failure_code) == 64
+    assert redis_fake.enqueued == [{"agent_run_id": orphan_id}, {"agent_run_id": new_run.id}]
+
+
+def test_resumer_detect_crashes_closes_orphaned_agent_runs(live_env, tmp_path: Path):
+    from tlmc.services.resumer import Resumer, ResumerDeps
+
+    now = utcnow()
+    stale_time = now - timedelta(minutes=10)
+    tid = uuid.uuid4()
+    ws = tmp_path / "runs" / "000000000065" / str(tid)
+    ws.mkdir(parents=True)
+
+    with session_scope(live_env.engine) as s:
+        s.add(
+            Problem(
+                id="000000000065",
+                statement_md="stmt",
+                statement_sha256="f" * 64,
+                local_status=LocalStatus.in_progress,
+                last_synced_at=stale_time,
+            )
+        )
+        s.add(
+            Task(
+                id=tid,
+                problem_id="000000000065",
+                state=TaskState.PROVING,
+                workspace_path=str(ws),
+                updated_at=stale_time,
+            )
+        )
+        orphan = AgentRun(
+            task_id=tid,
+            round_n=1,
+            agent="zcode",
+            role="prover",
+            session_id=None,
+            command=[],
+            cwd=str(ws),
+            started_at=stale_time,
+            ended_at=None,
+            archived=False,
+        )
+        s.add(orphan)
+        s.flush()
+        orphan_id = orphan.id
+
+    class FakeRedis:
+        def __init__(self):
+            self.enqueued: list[dict] = []
+
+        def is_alive(self, _tid: str) -> bool:
+            return False
+
+        def archive_enqueue(self, payload: dict) -> None:
+            self.enqueued.append(payload)
+
+    redis_fake = FakeRedis()
+    resumer = Resumer(
+        ResumerDeps(
+            engine=live_env.engine,
+            settings_fn=live_env.settings_fn,
+            redis_state=redis_fake,
+            quota=None,
+            spawner=None,
+            clock=lambda: now,
+            alive_fn=lambda *_a: False,
+        )
+    )
+    rep = {"crashed": 0}
+    resumer._detect_crashes(now, rep)
+
+    assert rep["crashed"] == 1
+    with session_scope(live_env.engine) as s:
+        t = s.get(Task, tid)
+        r = s.get(AgentRun, orphan_id)
+        assert t.state == TaskState.CRASHED
+        assert r.ended_at is not None
+        assert r.failure_kind == "crash"
+        assert r.failure_code == "worker_lost"
+    assert redis_fake.enqueued == [{"agent_run_id": orphan_id}]

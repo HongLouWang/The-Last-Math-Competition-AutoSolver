@@ -177,7 +177,7 @@ class AgentRun(Base):
     exit_code: Mapped[int | None] = mapped_column(Integer)
     timed_out: Mapped[bool] = mapped_column(Boolean, default=False)
     failure_kind: Mapped[str | None] = mapped_column(String(24))
-    failure_code: Mapped[str | None] = mapped_column(String(16))
+    failure_code: Mapped[str | None] = mapped_column(String(64))
     input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cache_hit_tokens: Mapped[int | None] = mapped_column(BigInteger)

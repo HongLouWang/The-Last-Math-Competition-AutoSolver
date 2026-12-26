@@ -12,7 +12,7 @@ from sqlalchemy import Engine, or_, select
 
 from tlmc.config import Settings
 from tlmc.db.models import Task
-from tlmc.db.repo import add_event, set_unprovable, transition
+from tlmc.db.repo import add_event, close_orphaned_runs, set_unprovable, transition
 from tlmc.db.session import session_scope, utcnow
 from tlmc.pause import effective_pause
 from tlmc.redis_state import RedisState
@@ -62,8 +62,11 @@ class Resumer:
                 continue
             stage = S.PROVING if t.state == S.QUEUED else S(t.state)
             with session_scope(self.d.engine) as s:
+                orphaned = close_orphaned_runs(s, t.id, now=now, failure_code="worker_lost")
                 transition(s, t.id, S.CRASHED, resume_stage=stage, crash_count=t.crash_count + 1,
                            pause_reason="worker heartbeat lost")
+            for rid in orphaned:
+                self.d.redis_state.archive_enqueue({"agent_run_id": rid})
             rep["crashed"] += 1
 
     def _fail_exhausted(self, settings: Settings, rep: dict[str, int]) -> None:

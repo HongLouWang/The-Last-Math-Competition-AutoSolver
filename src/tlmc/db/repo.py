@@ -11,7 +11,7 @@ from typing import Any, Literal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tlmc.db.models import Event, Problem, Task
+from tlmc.db.models import AgentRun, Event, Problem, Task
 from tlmc.db.session import utcnow
 from tlmc.states import COMPLETED_STATES, LocalStatus, TaskState, UpstreamStatus, can_transition
 
@@ -132,6 +132,36 @@ def transition(s: Session, task_id: uuid.UUID, dst: TaskState, **fields: Any) ->
     add_event(s, "transition", {"from": src, "to": dst, **fields}, task_id=t.id, problem_id=t.problem_id)
     s.flush()
     return t
+
+
+def close_orphaned_runs(
+    s: Session,
+    task_id: uuid.UUID,
+    *,
+    now: datetime | None = None,
+    failure_code: str = "worker_lost",
+) -> list[int]:
+    """Close any unfinished AgentRun rows left behind by a crashed worker."""
+    ended = now or utcnow()
+    orphans = list(
+        s.scalars(
+            select(AgentRun).where(
+                AgentRun.task_id == task_id,
+                AgentRun.ended_at.is_(None),
+            )
+        )
+    )
+    closed_ids: list[int] = []
+    for run in orphans:
+        if not run.failure_kind:
+            run.failure_kind = "crash"
+        if not run.failure_code:
+            run.failure_code = failure_code[:64]
+        run.ended_at = ended
+        closed_ids.append(run.id)
+    if closed_ids:
+        s.flush()
+    return closed_ids
 
 
 def set_unprovable(s: Session, problem_id: str, category: str, report_path: str | None) -> None:

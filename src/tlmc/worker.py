@@ -21,7 +21,7 @@ from tlmc.checker import CheckResult
 from tlmc.config import Settings
 from tlmc.ctx import history as ctx_history
 from tlmc.db.models import AgentRun, Problem, Round, Submission, Task
-from tlmc.db.repo import add_event, set_unprovable, transition
+from tlmc.db.repo import add_event, close_orphaned_runs, set_unprovable, transition
 from tlmc.db.session import session_scope, utcnow
 from tlmc.isolation import build_isolation_spec
 from tlmc.pause import effective_pause
@@ -47,6 +47,15 @@ from tlmc.workspace import (
 log = logging.getLogger(__name__)
 QUOTA_RETRY = timedelta(minutes=15)
 RATE_RETRY = timedelta(minutes=10)
+_MAX_FAILURE_KIND_LEN = 24
+_MAX_FAILURE_CODE_LEN = 64
+
+
+def _clip_str(val: object, limit: int) -> str | None:
+    if val is None:
+        return None
+    text = str(val)
+    return text[:limit] if len(text) > limit else text
 
 
 def _single_quota_provider(cli: str) -> str:
@@ -142,7 +151,9 @@ class Worker:
         model: str | None = None,
         thinking_effort: str | None = None,
     ) -> int:
+        orphaned: list[int] = []
         with session_scope(self.deps.engine) as s:
+            orphaned = close_orphaned_runs(s, task.id, failure_code="worker_lost")
             run = AgentRun(
                 task_id=task.id,
                 round_n=task.round,
@@ -164,7 +175,10 @@ class Worker:
             )
             s.add(run)
             s.flush()
-            return run.id
+            run_id = run.id
+        for old_id in orphaned:
+            self.deps.redis_state.archive_enqueue({"agent_run_id": old_id})
+        return run_id
 
     def _finish_run(self, run_id: int, res: AgentResult) -> int:
         with session_scope(self.deps.engine) as s:
@@ -175,8 +189,8 @@ class Worker:
                 run.command = res.command
                 run.exit_code = res.exit_code
                 run.timed_out = res.failure == FailureKind.timeout
-                run.failure_kind = res.failure
-                run.failure_code = res.failure_code
+                run.failure_kind = _clip_str(res.failure, _MAX_FAILURE_KIND_LEN)
+                run.failure_code = _clip_str(res.failure_code, _MAX_FAILURE_CODE_LEN)
                 run.input_tokens = res.input_tokens
                 run.output_tokens = res.output_tokens
                 run.cache_hit_tokens = res.cache_hit_tokens
@@ -191,7 +205,7 @@ class Worker:
             run = s.get(AgentRun, run_id)
             if run is not None and run.ended_at is None:
                 run.failure_kind = FailureKind.crash
-                run.failure_code = failure_code
+                run.failure_code = _clip_str(failure_code, _MAX_FAILURE_CODE_LEN)
                 run.ended_at = utcnow()
         self.deps.redis_state.archive_enqueue({"agent_run_id": run_id})
 

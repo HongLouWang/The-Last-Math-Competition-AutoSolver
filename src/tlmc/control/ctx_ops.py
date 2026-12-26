@@ -20,6 +20,7 @@ from tlmc.control.registry import ControlError, register
 from tlmc.db.models import Account, AgentRun, AgentStep, Task
 from tlmc.db.session import session_scope
 from tlmc.paths import accounts_dir, archive_dir
+from tlmc.services.common import ACTIVE_STATES
 
 MAX_STEP_CHARS = 65_536
 _SNIPPET_MAX_CHARS = 240
@@ -86,12 +87,32 @@ def _archive_roots(ctx: Any) -> ArchiveRoots:
     )
 
 
+def _is_effectively_running(
+    run: AgentRun,
+    task_state: str | None,
+    task_finished_at: datetime | None,
+    latest_run_id: int | None,
+) -> bool:
+    if run.ended_at is not None:
+        return False
+    if run.task_id is None:
+        return True
+    if task_finished_at is not None:
+        return False
+    if task_state is not None and task_state not in ACTIVE_STATES:
+        return False
+    if latest_run_id is not None and run.id != latest_run_id:
+        return False
+    return True
+
+
 def _serialize_run(
     run: AgentRun,
     account_name: str | None,
     problem_id: str | None,
     step_count: int,
     *,
+    running: bool | None = None,
     live: bool = False,
     live_trace: LiveTrace | None = None,
 ) -> dict[str, Any]:
@@ -120,7 +141,7 @@ def _serialize_run(
         "started_at": _iso(run.started_at),
         "ended_at": _iso(run.ended_at),
         "archived": bool(run.archived),
-        "running": run.ended_at is None,
+        "running": (run.ended_at is None) if running is None else bool(running),
         "live": bool(live),
         "step_count": step_count,
     }
@@ -151,7 +172,7 @@ def handle_ctx_runs(ctx: Any, body: CtxRunsBody, _actor: str) -> dict[str, Any]:
     tid = _parse_task_uuid(body.task_id) if body.task_id is not None else None
     with session_scope(ctx.engine) as s:
         base = (
-            select(AgentRun, Account.name, Task.problem_id)
+            select(AgentRun, Account.name, Task.problem_id, Task.state, Task.finished_at)
             .outerjoin(Account, Account.id == AgentRun.account_id)
             .outerjoin(Task, Task.id == AgentRun.task_id)
         )
@@ -167,6 +188,7 @@ def handle_ctx_runs(ctx: Any, body: CtxRunsBody, _actor: str) -> dict[str, Any]:
         total = s.scalar(select(func.count()).select_from(base.subquery())) or 0
         rows = s.execute(base.order_by(AgentRun.id.desc()).limit(body.limit).offset(body.offset)).all()
         run_ids = [row[0].id for row in rows]
+        task_ids = {row[0].task_id for row in rows if row[0].task_id is not None}
         step_counts: dict[int, int] = {}
         if run_ids:
             step_counts = dict(
@@ -176,15 +198,46 @@ def handle_ctx_runs(ctx: Any, body: CtxRunsBody, _actor: str) -> dict[str, Any]:
                     .group_by(AgentStep.agent_run_id)
                 ).all()
             )
+        latest_by_task: dict[uuid.UUID, int] = {}
+        sessions_by_task: dict[uuid.UUID, set[str]] = {}
+        if task_ids:
+            latest_by_task = dict(
+                s.execute(
+                    select(AgentRun.task_id, func.max(AgentRun.id))
+                    .where(AgentRun.task_id.in_(task_ids))
+                    .group_by(AgentRun.task_id)
+                ).all()
+            )
+            for t_id, sid in s.execute(
+                select(AgentRun.task_id, AgentRun.session_id).where(
+                    AgentRun.task_id.in_(task_ids),
+                    AgentRun.session_id.is_not(None),
+                )
+            ).all():
+                if t_id is not None and sid:
+                    sessions_by_task.setdefault(t_id, set()).add(sid)
         roots = _archive_roots(ctx)
         items: list[dict[str, Any]] = []
-        for run, acct_name, prob_id in rows:
+        for run, acct_name, prob_id, task_state, task_finished_at in rows:
             db_count = step_counts.get(run.id, 0)
-            if not run.archived and db_count == 0 and run.ended_at is None:
-                lt = read_live_trace(run, roots)
-                items.append(_serialize_run(run, acct_name, prob_id, len(lt.steps), live=True, live_trace=lt))
+            running = _is_effectively_running(
+                run,
+                task_state,
+                task_finished_at,
+                latest_by_task.get(run.task_id) if run.task_id is not None else None,
+            )
+            if not run.archived and db_count == 0 and running:
+                excl = (
+                    (sessions_by_task.get(run.task_id, set()) - ({run.session_id} if run.session_id else set()))
+                    if run.task_id is not None
+                    else None
+                )
+                lt = read_live_trace(run, roots, exclude_session_ids=excl)
+                items.append(
+                    _serialize_run(run, acct_name, prob_id, len(lt.steps), running=True, live=True, live_trace=lt)
+                )
             else:
-                items.append(_serialize_run(run, acct_name, prob_id, db_count))
+                items.append(_serialize_run(run, acct_name, prob_id, db_count, running=running))
     return {"items": items, "total": total, "limit": body.limit, "offset": body.offset}
 
 
@@ -193,21 +246,55 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
     """Paginate AgentStep records for a single AgentRun, falling back to live trace for active runs."""
     with session_scope(ctx.engine) as s:
         run_row = s.execute(
-            select(AgentRun, Account.name, Task.problem_id)
+            select(AgentRun, Account.name, Task.problem_id, Task.state, Task.finished_at)
             .outerjoin(Account, Account.id == AgentRun.account_id)
             .outerjoin(Task, Task.id == AgentRun.task_id)
             .where(AgentRun.id == body.run_id)
         ).first()
         if run_row is None:
             raise ControlError(404, "not_found", f"agent_run {body.run_id} not found")
-        run, acct_name, prob_id = run_row
+        run, acct_name, prob_id, task_state, task_finished_at = run_row
         run_step_count = (
             s.scalar(select(func.count()).select_from(AgentStep).where(AgentStep.agent_run_id == body.run_id)) or 0
         )
+        latest_run_id: int | None = None
+        excl_sessions: set[str] | None = None
+        next_started_at: datetime | None = None
+        if run.task_id is not None:
+            latest_run_id = s.scalar(
+                select(func.max(AgentRun.id)).where(AgentRun.task_id == run.task_id)
+            )
+            excl_sessions = {
+                sid
+                for sid in s.scalars(
+                    select(AgentRun.session_id).where(
+                        AgentRun.task_id == run.task_id,
+                        AgentRun.id != run.id,
+                        AgentRun.session_id.is_not(None),
+                    )
+                )
+                if sid
+            }
+            next_started_at = s.scalar(
+                select(AgentRun.started_at)
+                .where(AgentRun.task_id == run.task_id, AgentRun.id > run.id)
+                .order_by(AgentRun.id.asc())
+                .limit(1)
+            )
+        running = _is_effectively_running(run, task_state, task_finished_at, latest_run_id)
 
         if run_step_count == 0 and not run.archived:
-            lt = read_live_trace(run, _archive_roots(ctx))
-            if run.ended_at is None or lt.steps:
+            if running or run.session_id is not None:
+                until = run.ended_at or next_started_at
+                lt = read_live_trace(
+                    run,
+                    _archive_roots(ctx),
+                    exclude_session_ids=excl_sessions,
+                    until=until,
+                )
+            else:
+                lt = LiveTrace(session_id=run.session_id)
+            if running or lt.steps:
                 indexed = list(enumerate(lt.steps))
                 if body.kind:
                     indexed = [(idx, st) for idx, st in indexed if st.kind == body.kind]
@@ -233,7 +320,9 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
                             "cache_miss_tokens": st.cache_miss_tokens,
                         }
                     )
-                run_payload = _serialize_run(run, acct_name, prob_id, len(lt.steps), live=True, live_trace=lt)
+                run_payload = _serialize_run(
+                    run, acct_name, prob_id, len(lt.steps), running=running, live=True, live_trace=lt
+                )
                 return {"run": run_payload, "items": items, "total": total, "limit": body.limit, "offset": body.offset}
 
         step_q = select(AgentStep).where(AgentStep.agent_run_id == body.run_id)
@@ -264,7 +353,7 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
                     "cache_miss_tokens": step.cache_miss_tokens,
                 }
             )
-        run_payload = _serialize_run(run, acct_name, prob_id, run_step_count)
+        run_payload = _serialize_run(run, acct_name, prob_id, run_step_count, running=running)
     return {"run": run_payload, "items": items, "total": total, "limit": body.limit, "offset": body.offset}
 
 
