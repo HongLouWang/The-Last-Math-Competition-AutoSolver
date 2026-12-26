@@ -169,8 +169,9 @@ class AccountCreateBody(_StrictBody):
 
 
 class AccountTestConnectionBody(_StrictBody):
-    provider: ProviderId
-    api_key: str = Field(..., min_length=1, max_length=4096)
+    name: str | None = Field(None, min_length=1, max_length=64)
+    provider: ProviderId | None = None
+    api_key: str | None = Field(None, min_length=1, max_length=4096)
     base_url: str | None = Field(None, max_length=512)
     region: Literal["cn", "global"] | None = None
     wire_api: Literal["chat_completions", "responses"] | None = None
@@ -693,16 +694,57 @@ def _persist_account_from_entry(
 
 
 @register("accounts.test_connection", "write", AccountTestConnectionBody)
-def handle_accounts_test_connection(_ctx: Any, body: AccountTestConnectionBody, _actor: str) -> dict[str, Any]:
-    if body.provider not in ("openai_compat", "anthropic_compat", "gemini_api", "zai", "minimax"):
-        raise ControlError(422, "invalid_body", f"provider {body.provider!r} does not support API key connection testing")
+def handle_accounts_test_connection(ctx: Any, body: AccountTestConnectionBody, _actor: str) -> dict[str, Any]:
+    _TESTABLE_PROVIDERS = ("openai_compat", "anthropic_compat", "gemini_api", "zai", "minimax")
+    fields_set = body.model_fields_set
+
+    if body.name:
+        with session_scope(ctx.engine) as s:
+            a = s.scalar(select(Account).where(Account.name == body.name))
+            if a is None:
+                raise ControlError(404, "not_found", f"account {body.name} not found")
+            acct_id = a.id
+            acct_provider = a.provider
+            acct_enc = a.encrypted_credentials
+            meta = dict(a.metadata_json or {})
+
+        provider = body.provider or acct_provider
+        if provider not in _TESTABLE_PROVIDERS:
+            raise ControlError(422, "invalid_body", f"provider {provider!r} does not support API key connection testing")
+
+        api_key = (body.api_key or "").strip()
+        if not api_key:
+            pool = _ensure_pool_with_keyring(ctx)
+            creds = pool.keyring.decrypt_json(acct_id, acct_provider, acct_enc)
+            api_key = str(creds.get("api_key") or creds.get("zai_api_key") or "").strip()
+            if not api_key:
+                raise ControlError(422, "invalid_body", f"account {body.name} does not have a stored API key")
+
+        base_url = body.base_url if "base_url" in fields_set else meta.get("base_url")
+        wire_api = body.wire_api if "wire_api" in fields_set else meta.get("wire_api")
+        region = body.region if "region" in fields_set else meta.get("region")
+        models = body.models if "models" in fields_set else meta.get("models")
+    else:
+        if not body.provider:
+            raise ControlError(422, "invalid_body", "provider is required when name is not provided")
+        if not body.api_key:
+            raise ControlError(422, "invalid_body", "api_key is required when name is not provided")
+        provider = body.provider
+        if provider not in _TESTABLE_PROVIDERS:
+            raise ControlError(422, "invalid_body", f"provider {provider!r} does not support API key connection testing")
+        api_key = body.api_key
+        base_url = body.base_url
+        wire_api = body.wire_api
+        region = body.region
+        models = body.models
+
     return probe_api_connection(
-        body.provider,
-        body.api_key,
-        base_url=body.base_url,
-        wire_api=body.wire_api,
-        region=body.region,
-        models=body.models,
+        provider,
+        api_key,
+        base_url=base_url,
+        wire_api=wire_api,
+        region=region,
+        models=models,
     )
 
 
