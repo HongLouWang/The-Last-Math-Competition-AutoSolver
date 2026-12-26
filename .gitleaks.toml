@@ -12,6 +12,7 @@ paths = [
 regexes = [
   '''key="abc123456789"''',
   '''oauth_token="claude-sub-tok-123"''',
+  '''ghp_ambient_secret_123''',
 ]
 
 [[rules]]

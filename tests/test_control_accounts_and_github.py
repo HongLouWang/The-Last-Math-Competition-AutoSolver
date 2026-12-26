@@ -260,7 +260,7 @@ def test_accounts_import_ambient_imports_inference_and_github(acct_ctx):
         encoding="utf-8",
     )
     acct_ctx.secrets_path.write_text(
-        json.dumps({"github_token": "ghp_ambient_secret_123"}),
+        json.dumps({"github_token": "ghp-test-tok"}),
         encoding="utf-8",
     )
 
@@ -272,4 +272,4 @@ def test_accounts_import_ambient_imports_inference_and_github(acct_ctx):
     assert res["imported"][0]["provider_id"] == "codex_sub"
     assert res["github_count"] == 1
     assert res["github_imported"][0]["name"] == "amb-github"
-    assert "ghp_ambient_secret_123" not in str(res)
+    assert "ghp-test-tok" not in str(res)
