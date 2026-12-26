@@ -1,6 +1,9 @@
+FROM node:22-bookworm-slim AS node-runtime
+
 FROM python:3.12-slim-bookworm
 
 ARG LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1
+ARG TLMC_CODING_AGENTS=all
 
 ENV DEBIAN_FRONTEND=noninteractive \
     TLMC_ROOT=/app \
@@ -11,9 +14,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bubblewrap curl ca-certificates git gnupg zstd postgresql-client supervisor \
+      libstdc++6 libatomic1 \
       texlive-latex-base texlive-latex-recommended texlive-latex-extra \
       texlive-fonts-recommended texlive-science latexmk \
     && rm -rf /var/lib/apt/lists/*
+
+# Node.js 22 LTS runtime (required by npm-distributed CodingAgent CLIs)
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # GitHub CLI (gh)
 RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -29,6 +39,11 @@ RUN curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-ini
  && elan toolchain install "${LEAN_TOOLCHAIN}" \
  && elan default "${LEAN_TOOLCHAIN}" \
  && chmod -R a+rX /opt/elan
+
+# CodingAgent CLIs (zcode, opencode, mcode, agy, claudecode, codex)
+COPY docker/install-coding-agents.sh /usr/local/bin/tlmc-install-coding-agents
+RUN chmod +x /usr/local/bin/tlmc-install-coding-agents \
+ && /usr/local/bin/tlmc-install-coding-agents "${TLMC_CODING_AGENTS}"
 
 WORKDIR /app
 

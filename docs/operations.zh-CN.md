@@ -48,12 +48,17 @@ PostgreSQL 与 Redis 连接解析顺序：
 ./scripts/deploy.sh --demo
 
 # 或使用 Docker Compose 手动分步执行：
-docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1
+docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1 --build-arg TLMC_CODING_AGENTS=all
 docker compose up -d postgres redis
 docker compose run --rm app tlmc db upgrade
 docker compose run --rm app tlmc doctor --offline --require-toolchain
 docker compose run --rm app tlmc demo --real-toolchain
 ```
+
+默认情况下，`docker/Dockerfile` 会通过 `TLMC_CODING_AGENTS=all` 预装 Node.js 22 LTS 及全部 6 个支持的 CodingAgent CLI
+（`zcode`、`opencode`、`mcode`、`agy`、`claudecode`、`codex`）。
+如需仅安装子集或构建精简镜像，可在 `.env` 中设置 `TLMC_CODING_AGENTS`，或传入
+`--build-arg TLMC_CODING_AGENTS=zcode,agy` / `--build-arg TLMC_CODING_AGENTS=none`。
 
 如果已检出可选的 Dashboard 子模块（`git submodule update --init --recursive`），`./scripts/deploy.sh`
 默认会自动检测并叠加 `docker/compose.dashboard.yaml`（传入 `--no-dashboard` 可跳过，传入 `--with-dashboard` 可强制启用），一并启动

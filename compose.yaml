@@ -65,6 +65,7 @@ services:
       dockerfile: docker/Dockerfile
       args:
         LEAN_TOOLCHAIN: ${LEAN_TOOLCHAIN:-leanprover/lean4:v4.37.1}
+        TLMC_CODING_AGENTS: ${TLMC_CODING_AGENTS:-all}
     restart: unless-stopped
     init: true
     depends_on:

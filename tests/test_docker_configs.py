@@ -73,6 +73,44 @@ def test_standalone_infra_and_app_compose_files():
     assert "TLMC_PG_URL=" in env_example
     assert "TLMC_REDIS_URL=" in env_example
     assert "TLMC_AUTOSTART=0" in env_example
+    assert "TLMC_CODING_AGENTS=all" in env_example
+
+
+def test_dockerfile_and_compose_wire_coding_agents_install():
+    root = repo_root()
+    dockerfile = (root / "docker" / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM node:22-bookworm-slim AS node-runtime" in dockerfile
+    assert "ARG TLMC_CODING_AGENTS=all" in dockerfile
+    assert "docker/install-coding-agents.sh" in dockerfile
+    assert '/usr/local/bin/tlmc-install-coding-agents "${TLMC_CODING_AGENTS}"' in dockerfile
+
+    compose = (root / "compose.yaml").read_text(encoding="utf-8")
+    assert "TLMC_CODING_AGENTS: ${TLMC_CODING_AGENTS:-all}" in compose
+
+    app_compose = (root / "docker" / "compose.app.yaml").read_text(encoding="utf-8")
+    assert "TLMC_CODING_AGENTS: ${TLMC_CODING_AGENTS:-all}" in app_compose
+
+    installer = root / "docker" / "install-coding-agents.sh"
+    assert installer.is_file()
+    res_none = subprocess.run(
+        ["bash", str(installer), "none"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_none.returncode == 0, res_none.stderr
+    assert "Skipping CodingAgent CLI installation" in res_none.stdout
+
+    res_bad = subprocess.run(
+        ["bash", str(installer), "unknown_cli"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bad.returncode == 2
+    assert "Unsupported coding agent" in res_bad.stderr
 
 
 def test_deploy_script_dry_run_modes():

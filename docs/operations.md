@@ -52,12 +52,17 @@ with `init: true` so orphaned worker subprocesses are reaped cleanly.
 ./scripts/deploy.sh --demo
 
 # Or manually with Docker Compose:
-docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1
+docker compose build --build-arg LEAN_TOOLCHAIN=leanprover/lean4:v4.37.1 --build-arg TLMC_CODING_AGENTS=all
 docker compose up -d postgres redis
 docker compose run --rm app tlmc db upgrade
 docker compose run --rm app tlmc doctor --offline --require-toolchain
 docker compose run --rm app tlmc demo --real-toolchain
 ```
+
+By default, `docker/Dockerfile` preinstalls Node.js 22 LTS and all 6 supported CodingAgent CLIs
+(`zcode`, `opencode`, `mcode`, `agy`, `claudecode`, `codex`) via `TLMC_CODING_AGENTS=all`.
+To install only a subset or skip them for a minimal image, set `TLMC_CODING_AGENTS` in `.env`
+or pass `--build-arg TLMC_CODING_AGENTS=zcode,agy` / `--build-arg TLMC_CODING_AGENTS=none`.
 
 If optional Dashboard submodules are checked out (`git submodule update --init --recursive`), `./scripts/deploy.sh`
 automatically detects them and includes `docker/compose.dashboard.yaml` by default (pass `--no-dashboard` to skip,
