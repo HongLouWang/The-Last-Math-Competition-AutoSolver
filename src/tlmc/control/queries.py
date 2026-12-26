@@ -31,6 +31,7 @@ class EmptyBody(_StrictBody):
 class ProblemsListBody(_StrictBody):
     local_status: str | None = None
     upstream_status: str | None = None
+    triaged: bool | None = None
     min_triage: float | None = Field(None, ge=0, le=1)
     max_triage: float | None = Field(None, ge=0, le=1)
     q: str | None = None
@@ -216,6 +217,10 @@ def handle_problems_list(ctx: Any, body: ProblemsListBody, _actor: str) -> dict[
             q = q.where(Problem.local_status == body.local_status)
         if body.upstream_status:
             q = q.where(Problem.upstream_status == body.upstream_status)
+        if body.triaged is True:
+            q = q.where(Problem.triage_score.is_not(None))
+        elif body.triaged is False:
+            q = q.where(Problem.triage_score.is_(None))
         if body.min_triage is not None:
             q = q.where(Problem.triage_score >= body.min_triage)
         if body.max_triage is not None:

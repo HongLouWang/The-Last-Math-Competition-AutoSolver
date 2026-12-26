@@ -125,6 +125,82 @@ def test_config_and_pause_over_redis_channel(tmp_path: Path):
         t.join(timeout=3)
 
 
+def test_problems_list_triaged_filter_sqlite():
+    from sqlalchemy import create_engine, text
+
+    from tlmc.control.queries import ProblemsListBody, handle_problems_list
+    from tlmc.db.models import Problem
+    from tlmc.db.session import session_scope, utcnow
+
+    eng = create_engine("sqlite:///:memory:", execution_options={"schema_translate_map": {"tlmc": None}})
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE problems (
+                    id VARCHAR(11) PRIMARY KEY,
+                    statement_md TEXT NOT NULL,
+                    statement_sha256 VARCHAR(64) NOT NULL,
+                    upstream_status VARCHAR(16) NOT NULL,
+                    first_solver VARCHAR(100),
+                    foreign_open_prs JSON NOT NULL DEFAULT '[]',
+                    local_status VARCHAR(24) NOT NULL,
+                    unprovable_category VARCHAR(40),
+                    unprovable_report_path TEXT,
+                    triage_score FLOAT,
+                    triage_notes JSON,
+                    rework_max_submissions INTEGER,
+                    last_synced_at DATETIME NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE submissions (
+                    id INTEGER PRIMARY KEY,
+                    problem_id VARCHAR(11) NOT NULL
+                )
+                """
+            )
+        )
+    now = utcnow()
+    with session_scope(eng) as s:
+        s.add(
+            Problem(
+                id="00000000001",
+                statement_md="s1",
+                statement_sha256="a" * 64,
+                triage_score=0.75,
+                last_synced_at=now,
+            )
+        )
+        s.add(
+            Problem(
+                id="00000000002",
+                statement_md="s2",
+                statement_sha256="b" * 64,
+                triage_score=None,
+                last_synced_at=now,
+            )
+        )
+    ctx = SimpleNamespace(engine=eng)
+
+    all_res = handle_problems_list(ctx, ProblemsListBody(), "test")
+    assert all_res["total"] == 2
+
+    triaged_res = handle_problems_list(ctx, ProblemsListBody(triaged=True), "test")
+    assert [it["id"] for it in triaged_res["items"]] == ["00000000001"]
+    assert triaged_res["total"] == 1
+
+    untriaged_res = handle_problems_list(ctx, ProblemsListBody(triaged=False), "test")
+    assert [it["id"] for it in untriaged_res["items"]] == ["00000000002"]
+    assert untriaged_res["total"] == 1
+
+
 @pytest.mark.integration
 def test_db_read_and_write_actions(engine, tmp_path: Path):
     from tests.helpers import FakeSpawner, force_state, new_task, ready_task, seed_problems
@@ -170,6 +246,12 @@ def test_db_read_and_write_actions(engine, tmp_path: Path):
     try:
         plist = client.call("problems.list", {"min_triage": 0.5}, actor="s1", timeout_s=3)
         assert plist["total"] == 1 and plist["items"][0]["id"] == "00000000001"
+
+        plist_triaged = client.call("problems.list", {"triaged": True}, actor="s1", timeout_s=3)
+        assert plist_triaged["total"] == 1 and plist_triaged["items"][0]["id"] == "00000000001"
+
+        plist_untriaged = client.call("problems.list", {"triaged": False}, actor="s1", timeout_s=3)
+        assert plist_untriaged["total"] == 1 and plist_untriaged["items"][0]["id"] == "00000000002"
 
         pget = client.call("problems.get", {"id": "00000000001"}, actor="s1", timeout_s=3)
         assert pget["statement_truncated"] is True and len(pget["statement_md"]) == 100_000
