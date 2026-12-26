@@ -50,15 +50,16 @@ def test_account_models_and_orm_columns_include_decoupled_fields():
     )
     assert overlay.protocol == "openai_chat"
 
-    assert Account.__table__.c.provider.type.length == 32
-    assert "prover_agent_profile" in Task.__table__.c
-    assert "prover_coding_agent" in Task.__table__.c
-    assert "prover_thinking_effort" in Task.__table__.c
+    assert Account.__table__.c.provider_id.type.length == 64
+    assert "affinity_provider_id" in Task.__table__.c
+    assert "affinity_coding_agent" in Task.__table__.c
+    assert "pinned_profile_name" in Task.__table__.c
+    assert "last_prover_provider_id" in Task.__table__.c
     assert "reviewer_agent_profile" in Round.__table__.c
     assert "reviewer_coding_agent" in Round.__table__.c
     assert "reviewer_thinking_effort" in Round.__table__.c
     assert "agent_profile" in AgentRun.__table__.c
-    assert "account_provider" in AgentRun.__table__.c
+    assert "provider_id" in AgentRun.__table__.c
     assert "model" in AgentRun.__table__.c
     assert "thinking_effort" in AgentRun.__table__.c
 

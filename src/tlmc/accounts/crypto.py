@@ -56,12 +56,44 @@ def _aad(account_id: uuid.UUID, provider: str) -> bytes:
 
 
 LEGACY_AAD_PROVIDERS: dict[str, tuple[str, ...]] = {
+    "zai_sub": ("zai", "zcode"),
     "zai": ("zcode",),
+    "minimax_sub": ("minimax", "mcode"),
     "minimax": ("mcode",),
     "codex_sub": ("codex",),
     "claude_sub": ("claudecode",),
     "openai_compat": ("opencode",),
+    "anthropic_compat": (),
+    "gemini_api": (),
+    "agy": (),
+    "github": (),
 }
+
+_CUSTOM_PROVIDER_LEGACY_AAD_FALLBACKS: tuple[str, ...] = (
+    "openai_compat",
+    "anthropic_compat",
+    "gemini_api",
+    "opencode",
+    "zai_sub",
+    "zai",
+    "zcode",
+    "minimax_sub",
+    "minimax",
+    "mcode",
+)
+
+
+def _aad_candidates(provider: str) -> tuple[str, ...]:
+    """Return ordered AAD provider tags to try when decrypting an account envelope."""
+    if provider in LEGACY_AAD_PROVIDERS:
+        fallbacks = LEGACY_AAD_PROVIDERS[provider]
+    else:
+        fallbacks = _CUSTOM_PROVIDER_LEGACY_AAD_FALLBACKS
+    seen: list[str] = [provider]
+    for candidate in fallbacks:
+        if candidate not in seen:
+            seen.append(candidate)
+    return tuple(seen)
 
 
 class MasterKeyRing:
@@ -116,7 +148,7 @@ class MasterKeyRing:
             cipher = AESGCM(key)
             pt: bytes | None = None
             last_exc: Exception | None = None
-            for aad_provider in (provider, *LEGACY_AAD_PROVIDERS.get(provider, ())):
+            for aad_provider in _aad_candidates(provider):
                 try:
                     pt = cipher.decrypt(nonce, ct, _aad(account_id, aad_provider))
                     break
