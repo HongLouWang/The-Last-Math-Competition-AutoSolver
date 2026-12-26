@@ -17,9 +17,9 @@ from tlmc.accounts.models import AuthRevokedError
 from tlmc.accounts.pool import AccountPool, row_to_record
 from tlmc.accounts.sandbox import SandboxManager
 from tlmc.config import Settings
-from tlmc.db.models import Account
-from tlmc.db.repo import add_event
+from tlmc.db.models import Account, GitHubAccount
 from tlmc.db.session import session_scope, utcnow
+from tlmc.github_pool import GitHubAccountPool
 from tlmc.paths import accounts_dir
 from tlmc.services.loop import run_loop
 
@@ -33,6 +33,7 @@ class AccountManagerReport:
     refreshed: int = 0
     probed: int = 0
     needs_reauth: int = 0
+    github_checked: int = 0
     errors: int = 0
 
 
@@ -43,11 +44,44 @@ class AccountManagerService:
         settings_fn: Callable[[], Settings],
         clock: Callable[[], datetime] = utcnow,
         keyring_factory: Callable[[], MasterKeyRing | None] | None = None,
+        github_pool: GitHubAccountPool | None = None,
     ):
         self.pool = pool
         self._settings_fn = settings_fn
         self._clock = clock
         self._keyring_factory = keyring_factory
+        self.github_pool = github_pool
+
+    def _refresh_github_accounts(self, now: datetime, refresh_interval_s: int, rep: AccountManagerReport) -> None:
+        gh_pool = self.github_pool
+        if gh_pool is None or gh_pool.keyring is None:
+            return
+        for acct in gh_pool.list_accounts():
+            if acct.status != "active":
+                continue
+            if acct.last_checked_at is not None and (now - acct.last_checked_at) < timedelta(seconds=refresh_interval_s):
+                continue
+            try:
+                token = gh_pool._decrypt_token(acct)
+                res = gh_pool.test_token(token, acct.github_id, acct.fork_repo)
+                with session_scope(gh_pool.engine) as s:
+                    row = s.get(GitHubAccount, acct.id)
+                    if row is None:
+                        continue
+                    row.last_checked_at = now
+                    if res.get("ok"):
+                        row.rate_limit_remaining = res.get("rate_limit_remaining")
+                        row.rate_limit_limit = res.get("rate_limit_limit")
+                        reset_iso = res.get("rate_limit_reset_at")
+                        row.rate_limit_reset_at = datetime.fromisoformat(reset_iso) if reset_iso else None
+                        rep.github_checked += 1
+                    elif "401" in str(res.get("error") or ""):
+                        row.status = "needs_reauth"
+                        row.status_reason = str(res.get("error"))[:500]
+                        rep.needs_reauth += 1
+            except Exception as exc:  # noqa: BLE001
+                log.warning("github account check error on %s: %s", acct.name, exc)
+                rep.errors += 1
 
     def tick(self) -> AccountManagerReport:
         rep = AccountManagerReport()
@@ -57,10 +91,14 @@ class AccountManagerService:
                 self.pool.keyring = kr
                 sbx_dir = getattr(self.pool, "_sandboxes_dir", None) or accounts_dir()
                 self.pool.sandboxes = SandboxManager(sbx_dir, kr, self.pool.leases)
+                if self.github_pool is not None and self.github_pool.keyring is None:
+                    self.github_pool.keyring = kr
         if self.pool.keyring is None:
             return rep
+
         now = self._clock()
         cfg = self._settings_fn().accounts
+        snap = self.pool.routing_cache.get()
 
         # 1. Recover expired cooldowns
         with session_scope(self.pool.engine) as s:
@@ -74,22 +112,23 @@ class AccountManagerService:
 
         # 2. Refresh expiring tokens and sync rotated sandbox credentials
         for rec in records:
-            adapter = self.pool.adapters.get(rec.provider)
-            if adapter is None:
+            prov = snap.providers.get(rec.provider_id)
+            if prov is None or not prov.enabled:
                 continue
+            adapter = self.pool._adapter_for(prov)
             try:
                 home = None
-                if rec.provider != "github" and self.pool.sandboxes is not None:
+                if rec.auth_method == "cli_oauth" and self.pool.sandboxes is not None:
                     synced = self.pool.sandboxes.sync_back(rec, adapter)
                     if synced is not None:
                         _, _, disk_creds = synced
-                        rec = self.pool._persist_rotated_creds(rec.id, rec.provider, disk_creds)
+                        rec = self.pool._persist_rotated_creds(rec.id, prov, disk_creds)
                     home, creds, promoted = self.pool.sandboxes.prepare(rec, adapter)
                     if promoted is not None:
-                        rec = self.pool._persist_rotated_creds(rec.id, rec.provider, promoted)
+                        rec = self.pool._persist_rotated_creds(rec.id, prov, promoted)
                         creds = promoted
                 else:
-                    creds = self.pool.keyring.decrypt_json(rec.id, rec.provider, rec.encrypted_credentials)
+                    creds = self.pool.keyring.decrypt_json(rec.id, rec.provider_id, rec.encrypted_credentials)
 
                 stale_refresh = (
                     rec.last_refreshed_at is None
@@ -106,7 +145,7 @@ class AccountManagerService:
                             rec, home, creds, now=now, lead_s=cfg.refresh_lead_seconds, force=expiring
                         )
                         if outcome.refreshed:
-                            rec = self.pool._persist_rotated_creds(rec.id, rec.provider, outcome.credentials)
+                            rec = self.pool._persist_rotated_creds(rec.id, prov, outcome.credentials)
                             refreshed_now = True
                             rep.refreshed += 1
                         with session_scope(self.pool.engine) as s:
@@ -115,12 +154,6 @@ class AccountManagerService:
                                 row.last_refreshed_at = now
                                 if outcome.token_expires_at is not None:
                                     row.token_expires_at = outcome.token_expires_at
-                                    if rec.provider == "github" and outcome.token_expires_at <= now + timedelta(days=7):
-                                        add_event(s, "account_expiring_soon", {
-                                            "account": row.name,
-                                            "provider": row.provider,
-                                            "expires_at": outcome.token_expires_at.isoformat(),
-                                        })
                                 if outcome.subject and not row.subject:
                                     row.subject = outcome.subject
                     if refreshed_now and home is not None and self.pool.sandboxes is not None:
@@ -134,17 +167,22 @@ class AccountManagerService:
                 rep.errors += 1
                 continue
 
-            # 3. Pre-warm remote quota snapshots for active accounts
-            if rec.status == "active":
+            # 3. Pre-warm remote quota snapshots for active subscription accounts only
+            # (skip metered_api providers; include zai_sub / minimax_sub coding_plan_key accounts).
+            if rec.status == "active" and prov.kind == "subscription":
                 readings = self.pool.get_quota_readings(
                     rec,
                     force=True,
                     min_ttl_s=cfg.refresh_interval_seconds + 60,
+                    provider_snap=prov,
                 )
                 if readings:
                     rep.probed += 1
                 elif readings == []:
                     rep.needs_reauth += 1
+
+        # 4. Refresh GitHub account rate limits when configured
+        self._refresh_github_accounts(now, cfg.refresh_interval_seconds, rep)
         return rep
 
 

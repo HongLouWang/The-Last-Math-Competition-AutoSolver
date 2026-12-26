@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import shutil
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import Engine, Select, func, select
 from sqlalchemy.orm import Session
 
-from tlmc.agents.base import AgentRequest, AgentRunner, FailureKind
+from tlmc.accounts.models import AccountLease
+from tlmc.accounts.pool import AccountPool
+from tlmc.agents.base import (
+    AgentRequest,
+    AgentResult,
+    AgentRunner,
+    FailureKind,
+    TokenUsage,
+    compute_model_cost_usd,
+)
 from tlmc.config import Settings
 from tlmc.db.models import AgentRun, Problem
 from tlmc.db.repo import add_event
@@ -25,8 +36,10 @@ from tlmc.states import LocalStatus, UpstreamStatus
 
 log = logging.getLogger(__name__)
 TRIAGE_TIMEOUT_S = 4 * 3600
-TRIAGE_PROMPT = ("Triage every conjecture in problems/ as described in AGENTS.md and write triage.json in this "
-                 "directory. Do not attempt full proofs. Reply DONE when finished.")
+TRIAGE_PROMPT = (
+    "Triage every conjecture in problems/ as described in AGENTS.md and write triage.json in this "
+    "directory. Do not attempt full proofs. Reply DONE when finished."
+)
 
 
 class TriageItem(BaseModel):
@@ -103,62 +116,102 @@ def prepare_workspace(base: Path, statements: dict[str, str], settings: Settings
     return ws
 
 
+def _invoke_runner_factory(
+    factory: Callable[..., AgentRunner],
+    lease: AccountLease,
+    *,
+    timeout_hours: float,
+    extra_options: dict[str, Any],
+) -> AgentRunner:
+    sig = inspect.signature(factory)
+    kwargs: dict[str, Any] = {}
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if has_var_kw or "role" in sig.parameters:
+        kwargs["role"] = "triage"
+    if has_var_kw or "timeout_hours" in sig.parameters:
+        kwargs["timeout_hours"] = timeout_hours
+    if has_var_kw or "extra_options" in sig.parameters:
+        kwargs["extra_options"] = extra_options
+    return factory(lease, **kwargs)
+
+
 def run_triage_batch(
     engine: Engine,
-    runner: AgentRunner,
     settings: Settings,
     redis_state: RedisState,
     base: Path,
-    account_pool=None,
-    runner_factory=None,
+    *,
+    account_pool: AccountPool,
+    runner_factory: Callable[..., AgentRunner],
 ) -> int:
+    role_route, _ = account_pool.routing_cache.get().resolve_role("triage")
+    if not role_route.enabled:
+        log.info("skipping triage batch (triage role is disabled)")
+        return 0
+
     with session_scope(engine) as s:
         ids = unscored_ids(s, settings.triage.batch_size)
         statements = {p.id: p.statement_md for p in s.scalars(select(Problem).where(Problem.id.in_(ids)))}
     if not ids:
         return 0
-    managed = account_pool is not None and account_pool.has_agent_accounts()
-    lease = None
-    active_runner = runner
-    if managed:
-        lease, reason, _ = account_pool.acquire_agent(
-            "triage", settings.resolve_chain("triage"), policy=settings.triage.selection_policy
-        )
-        if lease is None:
-            log.info("skipping triage batch (no account available: %s)", reason)
-            return 0
-        if runner_factory is not None:
-            active_runner = runner_factory(lease)
+
+    lease, reason, _ = account_pool.acquire_agent("triage")
+    if lease is None:
+        log.info("skipping triage batch (no account available: %s)", reason)
+        return 0
+
+    timeout_s = max(60.0, role_route.timeout_hours * 3600) if role_route.timeout_hours > 0 else TRIAGE_TIMEOUT_S
+    active_runner = _invoke_runner_factory(
+        runner_factory,
+        lease,
+        timeout_hours=role_route.timeout_hours,
+        extra_options=role_route.extra_options,
+    )
     ws = prepare_workspace(base, statements, settings=settings)
     req = AgentRequest(
-        "triage", TRIAGE_PROMPT, ws, TRIAGE_TIMEOUT_S,
-        log_dir=ws / ".tlmc" / "logs", env_overrides=lease.env_overrides if lease else None,
+        "triage",
+        TRIAGE_PROMPT,
+        ws,
+        timeout_s,
+        log_dir=ws / ".tlmc" / "logs",
+        env_overrides=lease.env_overrides,
         isolation=build_isolation_spec(settings, "triage"),
     )
-    res = None
+    res: AgentResult | None = None
     try:
         res = active_runner.run(req)
     finally:
-        if lease is not None:
-            toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
-            account_pool.release_agent(
-                lease,
-                failure=res.failure if res else FailureKind.crash,
-                failure_code=res.failure_code if res else "exception",
-                reset_at=res.reset_at if res else None,
-                tokens_used=toks,
-            )
-    t_primary = settings.resolve_chain("triage")[0]
+        toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
+        account_pool.release_agent(
+            lease,
+            failure=res.failure if res else FailureKind.crash,
+            failure_code=res.failure_code if res else "exception",
+            reset_at=res.reset_at if res else None,
+            tokens_used=toks,
+        )
+
+    assert res is not None
+    tok = TokenUsage(
+        input_tokens=res.input_tokens,
+        output_tokens=res.output_tokens,
+        cache_hit_tokens=res.cache_hit_tokens,
+        cache_miss_tokens=res.cache_miss_tokens,
+        cache_write_30m_tokens=res.cache_write_30m_tokens,
+        cache_write_12h_tokens=res.cache_write_12h_tokens,
+    )
+    cost_usd = compute_model_cost_usd(lease.model_pricing, tok)
+
     with session_scope(engine) as s:
         run = AgentRun(
             task_id=None,
             round_n=None,
-            account_id=lease.account.id if lease else None,
-            account_provider=lease.provider if lease else t_primary.account_provider,
+            account_id=lease.account.id,
+            account_name_snapshot=lease.account.name,
+            provider_id=lease.provider_id,
             agent=res.agent,
-            agent_profile=lease.agent_profile if lease else t_primary.profile_name,
-            model=lease.model if lease else t_primary.model,
-            thinking_effort=lease.thinking_effort if lease else t_primary.thinking_effort,
+            agent_profile=lease.agent_profile,
+            model=lease.model,
+            thinking_effort=lease.thinking_effort,
             role="triage",
             session_id=res.session_id,
             command=res.command,
@@ -171,6 +224,9 @@ def run_triage_batch(
             output_tokens=res.output_tokens,
             cache_hit_tokens=res.cache_hit_tokens,
             cache_miss_tokens=res.cache_miss_tokens,
+            cache_write_30m_tokens=res.cache_write_30m_tokens,
+            cache_write_12h_tokens=res.cache_write_12h_tokens,
+            cost_usd=cost_usd,
             started_at=res.started_at,
             ended_at=res.ended_at,
         )
@@ -178,9 +234,8 @@ def run_triage_batch(
         s.flush()
         run_id = run.id
     redis_state.archive_enqueue({"agent_run_id": run_id})
+
     if not res.ok:
-        if res.failure == FailureKind.rate_limit and settings.adaptive_concurrency and not managed:
-            redis_state.on_rate_limited(settings.max_parallel, utcnow().timestamp())
         with session_scope(engine) as s:
             add_event(s, "triage_failed", {"agent_run_id": run_id, "failure": res.failure, "code": res.failure_code})
         return 0

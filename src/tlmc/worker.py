@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -12,11 +13,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy import Engine, select
 
-from tlmc.agents.base import AgentRequest, AgentResult, AgentRunner, FailureKind
+from tlmc.accounts.models import AccountLease
+from tlmc.accounts.pool import AccountPool
+from tlmc.agents.base import (
+    AgentRequest,
+    AgentResult,
+    AgentRunner,
+    FailureKind,
+    ModelPricing,
+    TokenUsage,
+    compute_model_cost_usd,
+)
 from tlmc.checker import CheckResult
 from tlmc.config import Settings
 from tlmc.ctx import history as ctx_history
@@ -58,12 +69,35 @@ def _clip_str(val: object, limit: int) -> str | None:
     return text[:limit] if len(text) > limit else text
 
 
-def _single_quota_provider(cli: str) -> str:
-    if cli == "zcode":
-        return "glm"
-    if cli == "agy":
-        return "gemini"
-    return cli
+def _result_usage(res: AgentResult) -> TokenUsage:
+    return TokenUsage(
+        input_tokens=res.input_tokens,
+        output_tokens=res.output_tokens,
+        cache_hit_tokens=res.cache_hit_tokens,
+        cache_miss_tokens=res.cache_miss_tokens,
+        cache_write_30m_tokens=res.cache_write_30m_tokens,
+        cache_write_12h_tokens=res.cache_write_12h_tokens,
+    )
+
+
+def _invoke_runner_factory(
+    factory: Callable[..., AgentRunner],
+    lease: AccountLease,
+    *,
+    role: str,
+    timeout_hours: float,
+    extra_options: dict[str, Any],
+) -> AgentRunner:
+    sig = inspect.signature(factory)
+    kwargs: dict[str, Any] = {}
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if has_var_kw or "role" in sig.parameters:
+        kwargs["role"] = role
+    if has_var_kw or "timeout_hours" in sig.parameters:
+        kwargs["timeout_hours"] = timeout_hours
+    if has_var_kw or "extra_options" in sig.parameters:
+        kwargs["extra_options"] = extra_options
+    return factory(lease, **kwargs)
 
 
 class Submitter(Protocol):
@@ -75,9 +109,6 @@ class WorkerDeps:
     engine: Engine
     settings_fn: Callable[[], Settings]
     redis_state: RedisState
-    prover: AgentRunner
-    reviewer: AgentRunner
-    quota: object
     checker: Callable[[Path, str], CheckResult]
     submitter: Submitter | None
     lean_template: Path
@@ -85,9 +116,9 @@ class WorkerDeps:
     reviews_base: Path
     archive_base: Path
     rules_md: str
+    account_pool: AccountPool
+    runner_factory: Callable[..., AgentRunner]
     heartbeat_s: float = 30.0
-    account_pool: object | None = None
-    runner_factory: Callable[..., AgentRunner] | None = None
 
 
 class Worker:
@@ -96,11 +127,7 @@ class Worker:
         self.deps = deps
         self.cancel = threading.Event()
         self._stop_bg = threading.Event()
-        self._active_lease = None
-
-    def _managed(self) -> bool:
-        pool = self.deps.account_pool
-        return pool is not None and pool.has_agent_accounts()
+        self._active_lease: AccountLease | None = None
 
     # ---------------------------------------------------------------- helpers
     def _settings(self) -> Settings:
@@ -124,7 +151,7 @@ class Worker:
         while not self._stop_bg.is_set():
             rs.heartbeat(tid, ttl=max(90, int(self.deps.heartbeat_s * 3)))
             lease = self._active_lease
-            if lease is not None and self.deps.account_pool is not None:
+            if lease is not None:
                 self.deps.account_pool.renew_lease(lease)
             if self._pause_level() == Pause.stop:
                 self.cancel.set()
@@ -144,12 +171,7 @@ class Worker:
         role: str,
         agent: str,
         req: AgentRequest,
-        account_id: uuid.UUID | None = None,
-        *,
-        account_provider: str | None = None,
-        agent_profile: str | None = None,
-        model: str | None = None,
-        thinking_effort: str | None = None,
+        lease: AccountLease,
     ) -> int:
         orphaned: list[int] = []
         with session_scope(self.deps.engine) as s:
@@ -157,18 +179,20 @@ class Worker:
             run = AgentRun(
                 task_id=task.id,
                 round_n=task.round,
-                account_id=account_id,
-                account_provider=account_provider,
+                account_id=lease.account.id,
+                account_name_snapshot=lease.account.name,
+                provider_id=lease.provider_id,
                 agent=agent,
-                agent_profile=agent_profile,
-                model=model,
-                thinking_effort=thinking_effort,
+                agent_profile=lease.agent_profile,
+                model=lease.model,
+                thinking_effort=lease.thinking_effort,
                 role=role,
                 session_id=req.resume_session,
                 command=[],
                 cwd=str(req.cwd),
                 exit_code=None,
                 timed_out=False,
+                cost_usd=0.0,
                 started_at=utcnow(),
                 ended_at=None,
                 archived=False,
@@ -180,7 +204,8 @@ class Worker:
             self.deps.redis_state.archive_enqueue({"agent_run_id": old_id})
         return run_id
 
-    def _finish_run(self, run_id: int, res: AgentResult) -> int:
+    def _finish_run(self, run_id: int, res: AgentResult, pricing: ModelPricing | None) -> int:
+        cost_usd = compute_model_cost_usd(pricing, _result_usage(res))
         with session_scope(self.deps.engine) as s:
             run = s.get(AgentRun, run_id)
             if run is not None:
@@ -195,6 +220,9 @@ class Worker:
                 run.output_tokens = res.output_tokens
                 run.cache_hit_tokens = res.cache_hit_tokens
                 run.cache_miss_tokens = res.cache_miss_tokens
+                run.cache_write_30m_tokens = res.cache_write_30m_tokens
+                run.cache_write_12h_tokens = res.cache_write_12h_tokens
+                run.cost_usd = cost_usd
                 run.started_at = res.started_at
                 run.ended_at = res.ended_at
         self.deps.redis_state.archive_enqueue({"agent_run_id": run_id})
@@ -208,32 +236,6 @@ class Worker:
                 run.failure_code = _clip_str(failure_code, _MAX_FAILURE_CODE_LEN)
                 run.ended_at = utcnow()
         self.deps.redis_state.archive_enqueue({"agent_run_id": run_id})
-
-    def _record_run(
-        self,
-        task: Task,
-        role: str,
-        req: AgentRequest,
-        res: AgentResult,
-        account_id: uuid.UUID | None = None,
-        *,
-        account_provider: str | None = None,
-        agent_profile: str | None = None,
-        model: str | None = None,
-        thinking_effort: str | None = None,
-    ) -> int:
-        run_id = self._begin_run(
-            task,
-            role,
-            res.agent,
-            req,
-            account_id=account_id,
-            account_provider=account_provider,
-            agent_profile=agent_profile,
-            model=model,
-            thinking_effort=thinking_effort,
-        )
-        return self._finish_run(run_id, res)
 
     # ---------------------------------------------------------------- main loop
     def run(self) -> S:
@@ -256,14 +258,22 @@ class Worker:
                     continue
                 self._entered = True
                 if self._pause_level() == Pause.stop:
-                    self._move(S.PAUSED_MANUAL, resume_stage=S.PROVING if state == S.QUEUED else state,
-                               pause_reason="global stop")
+                    self._move(
+                        S.PAUSED_MANUAL,
+                        resume_stage=S.PROVING if state == S.QUEUED else state,
+                        pause_reason="global stop",
+                    )
                     continue
                 if self._upstream_solved(task):
                     self._move(S.ABORTED, local_status=LocalStatus.solved_upstream, pause_reason="solved upstream")
                     continue
-                handler = {S.QUEUED: self._start, S.PROVING: self._prove, S.CHECKING: self._check,
-                           S.REVIEWING: self._review, S.READY_TO_SUBMIT: self._submit}[state]
+                handler = {
+                    S.QUEUED: self._start,
+                    S.PROVING: self._prove,
+                    S.CHECKING: self._check,
+                    S.REVIEWING: self._review,
+                    S.READY_TO_SUBMIT: self._submit,
+                }[state]
                 if handler(task) == "wait":
                     return state
         finally:
@@ -287,35 +297,40 @@ class Worker:
                         cand = Path(prev_task.workspace_path) / "submission"
                         if cand.is_dir():
                             prev_sub_dir = cand
-        ws = create_task_workspace(self.deps.runs_base, task.problem_id, str(task.id), statement,
-                                   self.deps.rules_md, self._settings(), self.deps.lean_template)
+        ws = create_task_workspace(
+            self.deps.runs_base,
+            task.problem_id,
+            str(task.id),
+            statement,
+            self.deps.rules_md,
+            self._settings(),
+            self.deps.lean_template,
+        )
         if task.rework_context:
             write_rework_files(ws, task.rework_context, prev_sub_dir)
         self._move(S.PROVING, workspace_path=str(ws))
 
-    def _gate(self, provider: str, stage: S) -> bool:
-        role = "reviewer" if stage == S.REVIEWING else "prover"
-        st = self.deps.quota.check(provider, role=role)
-        if st.ok:
-            return True
-        self._move(S.PAUSED_QUOTA, resume_stage=stage, pause_reason=f"{provider} quota: {st.reason}",
-                   resume_after=st.resume_after or utcnow() + QUOTA_RETRY)
-        return False
-
-    def _failure(self, res: AgentResult, stage: S, task: Task) -> None:
-        settings = self._settings()
+    def _failure(self, res: AgentResult, stage: S, task: Task, *, timeout_hours: float | None = None) -> None:
         reason = f"{res.agent} {res.failure} {res.failure_code or ''}".strip()
         if res.failure == FailureKind.quota:
-            self._move(S.PAUSED_QUOTA, resume_stage=stage, pause_reason=reason,
-                       resume_after=res.reset_at or utcnow() + QUOTA_RETRY)
+            self._move(
+                S.PAUSED_QUOTA,
+                resume_stage=stage,
+                pause_reason=reason,
+                resume_after=res.reset_at or utcnow() + QUOTA_RETRY,
+            )
         elif res.failure == FailureKind.rate_limit:
-            if settings.adaptive_concurrency and not self._managed():
-                self.deps.redis_state.on_rate_limited(settings.max_parallel, utcnow().timestamp())
-            self._move(S.PAUSED_QUOTA, resume_stage=stage, pause_reason=reason, resume_after=utcnow() + RATE_RETRY)
+            self._move(
+                S.PAUSED_QUOTA,
+                resume_stage=stage,
+                pause_reason=reason,
+                resume_after=utcnow() + RATE_RETRY,
+            )
         elif res.failure == FailureKind.interrupted:
             self._move(S.PAUSED_MANUAL, resume_stage=stage, pause_reason=reason)
         elif res.failure == FailureKind.timeout and stage == S.PROVING:
-            self._budget_exhausted(task, f"prover timeout after {settings.prover.timeout_hours} h")
+            hrs = timeout_hours if timeout_hours is not None else 48.0
+            self._budget_exhausted(task, f"prover timeout after {hrs} h")
         else:
             self._move(S.CRASHED, resume_stage=stage, pause_reason=reason, crash_count=task.crash_count + 1)
 
@@ -336,48 +351,50 @@ class Worker:
     def _prove(self, task: Task) -> None:
         settings = self._settings()
         ws = Path(task.workspace_path)
-        resume_sid = task.prover_session_id or task.zcode_session_id
-        lease = None
-        runner = self.deps.prover
-        if self._managed():
-            pool = self.deps.account_pool
-            lease, block_reason, resume_at = pool.acquire_agent(
-                "prover",
-                settings.resolve_chain("prover"),
-                pinned_account_id=task.prover_account_id,
-                pinned_coding_agent=task.prover_coding_agent,
-                pinned_model=task.prover_model,
-                pinned_thinking_effort=task.prover_thinking_effort,
-                pinned_profile=task.prover_agent_profile,
-                policy=settings.prover.selection_policy,
+        pool = self.deps.account_pool
+        role_route, _ = pool.routing_cache.get().resolve_role("prover")
+        lease, block_reason, resume_at = pool.acquire_agent(
+            "prover",
+            affinity_account_id=task.affinity_account_id,
+            affinity_provider_id=task.affinity_provider_id,
+            affinity_coding_agent=task.affinity_coding_agent,
+            affinity_session_id=task.affinity_session_id,
+            pinned_profile_name=task.pinned_profile_name,
+            pinned_account_id=task.pinned_account_id,
+        )
+        if lease is None:
+            reason = (
+                block_reason
+                or "no configured accounts for prover; run 'tlmc account login' or 'tlmc account import-ambient'"
             )
-            if lease is None:
-                self._move(S.PAUSED_QUOTA, resume_stage=S.PROVING,
-                           pause_reason=f"prover account unavailable: {block_reason}",
-                           resume_after=resume_at or utcnow() + QUOTA_RETRY)
-                return
-            with session_scope(self.deps.engine) as s:
-                t = s.get(Task, task.id)
-                t.prover_account_id = lease.account.id
-                t.prover_agent_profile = lease.agent_profile
-                t.prover_coding_agent = lease.coding_agent or settings.prover.cli
-                t.prover_provider = lease.provider
-                t.prover_model = lease.model or settings.prover.model
-                t.prover_thinking_effort = lease.thinking_effort
-            runner = self.deps.runner_factory(lease) if self.deps.runner_factory else self.deps.prover
-        elif not self._gate(_single_quota_provider(settings.prover.cli), S.PROVING):
+            self._move(
+                S.PAUSED_QUOTA,
+                resume_stage=S.PROVING,
+                pause_reason=f"prover account unavailable: {reason}",
+                resume_after=resume_at or utcnow() + QUOTA_RETRY,
+            )
             return
 
+        runner = _invoke_runner_factory(
+            self.deps.runner_factory,
+            lease,
+            role="prover",
+            timeout_hours=role_route.timeout_hours,
+            extra_options=role_route.extra_options,
+        )
+
         fs_isolated = settings.isolation.filesystem_active("prover")
-        if resume_sid is None:
+        resume_sid = lease.resume_session
+        if task.last_feedback:
+            prompt = prover_feedback_prompt(task.round, settings.review.max_rounds, task.last_feedback)
+        elif resume_sid is None and task.round == 1:
             if task.rework_context:
                 prompt = prover_rework_prompt(settings.review.max_rounds, task.rework_context)
             else:
                 prompt = prover_initial_prompt(task.problem_id, settings.review.max_rounds, isolated=fs_isolated)
-        elif task.last_feedback:
-            prompt = prover_feedback_prompt(task.round, settings.review.max_rounds, task.last_feedback)
         else:
             prompt = prover_resume_prompt(task.round)
+
         with session_scope(self.deps.engine) as s:
             self._round(s, task)
             if fs_isolated:
@@ -388,50 +405,54 @@ class Worker:
                 )
         (ws / "result.json").unlink(missing_ok=True)
         req = AgentRequest(
-            "prover", prompt, ws, settings.prover.timeout_hours * 3600,
-            resume_session=resume_sid, cancel=self.cancel, log_dir=ws / ".tlmc" / "logs",
-            env_overrides=lease.env_overrides if lease else None,
+            "prover",
+            prompt,
+            ws,
+            role_route.timeout_hours * 3600,
+            resume_session=resume_sid,
+            cancel=self.cancel,
+            log_dir=ws / ".tlmc" / "logs",
+            env_overrides=lease.env_overrides,
             isolation=build_isolation_spec(settings, "prover", lean_tpl=self.deps.lean_template),
         )
-        p_primary = settings.resolve_chain("prover")[0]
         run_id = self._begin_run(
             task,
             "prover",
-            getattr(runner, "name", None) or (lease.coding_agent if lease else p_primary.coding_agent) or settings.prover.cli,
+            getattr(runner, "name", None) or lease.coding_agent,
             req,
-            account_id=lease.account.id if lease else None,
-            account_provider=lease.provider if lease else p_primary.account_provider,
-            agent_profile=lease.agent_profile if lease else p_primary.profile_name,
-            model=(lease.model if lease else p_primary.model),
-            thinking_effort=(lease.thinking_effort if lease else p_primary.thinking_effort),
+            lease,
         )
-        res = None
+        res: AgentResult | None = None
         self._active_lease = lease
         try:
             res = runner.run(req)
         finally:
             self._active_lease = None
-            if lease is not None:
-                toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
-                self.deps.account_pool.release_agent(
-                    lease,
-                    failure=res.failure if res else FailureKind.crash,
-                    failure_code=res.failure_code if res else "exception",
-                    reset_at=res.reset_at if res else None,
-                    tokens_used=toks,
-                )
+            toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
+            pool.release_agent(
+                lease,
+                failure=res.failure if res else FailureKind.crash,
+                failure_code=res.failure_code if res else "exception",
+                reset_at=res.reset_at if res else None,
+                tokens_used=toks,
+            )
             if res is not None:
-                self._finish_run(run_id, res)
+                self._finish_run(run_id, res, lease.model_pricing)
             else:
                 self._abort_run(run_id)
-        if res.session_id and res.session_id != resume_sid:
-            with session_scope(self.deps.engine) as s:
-                t = s.get(Task, task.id)
-                t.prover_session_id = res.session_id
-                if res.agent == "zcode" or (lease is not None and lease.coding_agent == "zcode"):
-                    t.zcode_session_id = res.session_id
+
+        with session_scope(self.deps.engine) as s:
+            t = s.get(Task, task.id)
+            t.affinity_account_id = lease.account.id
+            t.affinity_provider_id = lease.provider_id
+            t.affinity_coding_agent = lease.coding_agent
+            t.affinity_session_id = res.session_id or lease.resume_session
+            t.last_prover_provider_id = lease.provider_id
+            t.last_prover_coding_agent = lease.coding_agent
+            t.last_prover_model = lease.model
+
         if not res.ok:
-            self._failure(res, S.PROVING, self._task())
+            self._failure(res, S.PROVING, self._task(), timeout_hours=role_route.timeout_hours)
             return
         task = self._task()
         try:
@@ -469,135 +490,117 @@ class Worker:
             prior = candidate if candidate.exists() else None
 
         rev_isolation = build_isolation_spec(settings, "reviewer", lean_tpl=self.deps.lean_template)
-        r_primary = settings.resolve_chain("reviewer")[0]
-        if not self._managed():
-            if not self._gate(_single_quota_provider(settings.reviewer.cli), S.REVIEWING):
+        pool = self.deps.account_pool
+        role_route, _ = pool.routing_cache.get().resolve_role("reviewer")
+
+        res: AgentResult | None = None
+        lease: AccountLease | None = None
+        for attempt in range(2):
+            lease, block_reason, resume_at = pool.acquire_agent(
+                "reviewer",
+                last_prover_provider_id=task.last_prover_provider_id,
+                last_prover_model=task.last_prover_model,
+            )
+            if lease is None:
+                if res is not None:
+                    self._failure(res, S.REVIEWING, self._task(), timeout_hours=role_route.timeout_hours)
+                else:
+                    reason = (
+                        block_reason
+                        or "no configured accounts for reviewer; run 'tlmc account login' or 'tlmc account import-ambient'"
+                    )
+                    self._move(
+                        S.PAUSED_QUOTA,
+                        resume_stage=S.REVIEWING,
+                        pause_reason=f"reviewer account unavailable: {reason}",
+                        resume_after=resume_at or utcnow() + QUOTA_RETRY,
+                    )
                 return
-            sb = create_review_sandbox(self.deps.reviews_base, ws, str(task.id), task.round,
-                                       self.deps.lean_template, prior, settings=settings)
-            req = AgentRequest("reviewer", review_prompt(task.problem_id, prior is not None), sb,
-                               settings.reviewer.timeout_hours * 3600, cancel=self.cancel,
-                               log_dir=sb.parent / f"logs-{task.round}",
-                               isolation=rev_isolation)
+            sb = create_review_sandbox(
+                self.deps.reviews_base,
+                ws,
+                str(task.id),
+                task.round,
+                self.deps.lean_template,
+                prior,
+                settings=settings,
+            )
+            req = AgentRequest(
+                "reviewer",
+                review_prompt(task.problem_id, prior is not None),
+                sb,
+                role_route.timeout_hours * 3600,
+                cancel=self.cancel,
+                log_dir=sb.parent / f"logs-{task.round}",
+                env_overrides=lease.env_overrides,
+                isolation=rev_isolation,
+            )
+            runner = _invoke_runner_factory(
+                self.deps.runner_factory,
+                lease,
+                role="reviewer",
+                timeout_hours=role_route.timeout_hours,
+                extra_options=role_route.extra_options,
+            )
             run_id = self._begin_run(
                 task,
                 "reviewer",
-                getattr(self.deps.reviewer, "name", None) or r_primary.coding_agent or settings.reviewer.cli,
+                getattr(runner, "name", None) or lease.coding_agent,
                 req,
-                account_provider=r_primary.account_provider,
-                agent_profile=r_primary.profile_name,
-                model=r_primary.model,
-                thinking_effort=r_primary.thinking_effort,
+                lease,
             )
+            self._active_lease = lease
             res = None
             try:
-                res = self.deps.reviewer.run(req)
+                res = runner.run(req)
             finally:
+                self._active_lease = None
+                toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
+                pool.release_agent(
+                    lease,
+                    failure=res.failure if res else FailureKind.crash,
+                    failure_code=res.failure_code if res else "exception",
+                    reset_at=res.reset_at if res else None,
+                    tokens_used=toks,
+                )
                 if res is not None:
-                    self._finish_run(run_id, res)
+                    self._finish_run(run_id, res, lease.model_pricing)
                 else:
                     self._abort_run(run_id)
-            lease = None
-        else:
-            pool = self.deps.account_pool
-            prover_chain_primary = settings.resolve_chain("prover")[0]
-            excl = (
-                (task.prover_provider or prover_chain_primary.account_provider)
-                if settings.review.require_distinct_provider
-                else None
-            )
-            res = None
-            lease = None
-            for attempt in range(2):
-                lease, block_reason, resume_at = pool.acquire_agent(
-                    "reviewer",
-                    settings.resolve_chain("reviewer"),
-                    exclude_provider=excl,
-                    policy=settings.reviewer.selection_policy,
-                )
-                if lease is None:
-                    if res is not None:
-                        self._failure(res, S.REVIEWING, self._task())
-                    else:
-                        self._move(S.PAUSED_QUOTA, resume_stage=S.REVIEWING,
-                                   pause_reason=f"reviewer account unavailable: {block_reason}",
-                                   resume_after=resume_at or utcnow() + QUOTA_RETRY)
-                    return
-                sb = create_review_sandbox(self.deps.reviews_base, ws, str(task.id), task.round,
-                                           self.deps.lean_template, prior, settings=settings)
-                req = AgentRequest(
-                    "reviewer", review_prompt(task.problem_id, prior is not None), sb,
-                    settings.reviewer.timeout_hours * 3600, cancel=self.cancel,
-                    log_dir=sb.parent / f"logs-{task.round}", env_overrides=lease.env_overrides,
-                    isolation=rev_isolation,
-                )
-                runner = self.deps.runner_factory(lease) if self.deps.runner_factory else self.deps.reviewer
-                run_id = self._begin_run(
-                    task,
-                    "reviewer",
-                    getattr(runner, "name", None) or lease.coding_agent or r_primary.coding_agent or settings.reviewer.cli,
-                    req,
-                    account_id=lease.account.id,
-                    account_provider=lease.provider,
-                    agent_profile=lease.agent_profile,
-                    model=lease.model or r_primary.model,
-                    thinking_effort=lease.thinking_effort,
-                )
-                self._active_lease = lease
-                res = None
-                try:
-                    res = runner.run(req)
-                finally:
-                    self._active_lease = None
-                    toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
-                    pool.release_agent(
-                        lease,
-                        failure=res.failure if res else FailureKind.crash,
-                        failure_code=res.failure_code if res else "exception",
-                        reset_at=res.reset_at if res else None,
-                        tokens_used=toks,
-                    )
-                    if res is not None:
-                        self._finish_run(run_id, res)
-                    else:
-                        self._abort_run(run_id)
-                if res.ok or res.failure not in (FailureKind.rate_limit, FailureKind.quota) or attempt == 1:
-                    break
+            if res.ok or res.failure not in (FailureKind.rate_limit, FailureKind.quota) or attempt == 1:
+                break
 
+        assert res is not None and lease is not None
         if not res.ok:
-            self._failure(res, S.REVIEWING, self._task())
+            self._failure(res, S.REVIEWING, self._task(), timeout_hours=role_route.timeout_hours)
             return
         try:
             verdict = parse_verdict(res.output_text)
         except ValueError as exc:
             with session_scope(self.deps.engine) as s:
                 add_event(s, "review_unparseable", {"error": str(exc)[:500]}, task_id=task.id)
-            self._move(S.CRASHED, resume_stage=S.REVIEWING, pause_reason="unparseable review",
-                       crash_count=task.crash_count + 1)
+            self._move(
+                S.CRASHED,
+                resume_stage=S.REVIEWING,
+                pause_reason="unparseable review",
+                crash_count=task.crash_count + 1,
+            )
             return
         report = ws / ".tlmc" / "reviews" / f"round-{task.round}.json"
         report.write_text(json.dumps(verdict.model_dump(by_alias=True), indent=2), encoding="utf-8")
         with session_scope(self.deps.engine) as s:
             r = self._round(s, task)
             r.review_verdict, r.review_report_path = verdict.model_dump(by_alias=True), str(report)
+            r.reviewer_account_id = lease.account.id
+            r.reviewer_account_name_snapshot = lease.account.name
+            r.reviewer_agent_profile = lease.agent_profile
+            r.reviewer_coding_agent = lease.coding_agent or res.agent
+            r.reviewer_provider = lease.provider_id
+            r.reviewer_model = lease.model
+            r.reviewer_thinking_effort = lease.thinking_effort
             r.reviewer_session_id = res.session_id
-            if lease is not None:
-                r.reviewer_account_id = lease.account.id
-                r.reviewer_agent_profile = lease.agent_profile
-                r.reviewer_coding_agent = lease.coding_agent or res.agent
-                r.reviewer_provider = lease.provider
-                r.reviewer_model = lease.model or settings.reviewer.model
-                r.reviewer_thinking_effort = lease.thinking_effort
-                if (lease.coding_agent or res.agent) == "agy":
-                    r.gemini_conversation_id = res.session_id
-            else:
-                r.reviewer_agent_profile = r_primary.profile_name
-                r.reviewer_coding_agent = res.agent
-                r.reviewer_provider = r_primary.account_provider
-                r.reviewer_model = r_primary.model
-                r.reviewer_thinking_effort = r_primary.thinking_effort
-                if res.agent == "agy":
-                    r.gemini_conversation_id = res.session_id
+            if (lease.coding_agent or res.agent) == "agy":
+                r.gemini_conversation_id = res.session_id
         if verdict.accepted:
             with session_scope(self.deps.engine) as s:
                 r = self._round(s, task)

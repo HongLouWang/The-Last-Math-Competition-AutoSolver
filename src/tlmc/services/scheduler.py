@@ -12,13 +12,14 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import Engine
 
+from tlmc.accounts.pool import AccountPool
 from tlmc.config import Settings
 from tlmc.db.models import Task
 from tlmc.db.repo import add_event, create_task, select_candidates
 from tlmc.db.session import session_scope, utcnow
 from tlmc.pause import effective_pause
 from tlmc.redis_state import RedisState
-from tlmc.services.common import concurrency_limit, count_active, resumable_tasks
+from tlmc.services.common import count_active, resumable_tasks
 from tlmc.services.loop import run_loop
 from tlmc.states import Pause
 from tlmc.triage import has_scored, has_unscored
@@ -34,11 +35,10 @@ class SchedulerDeps:
     engine: Engine
     settings_fn: Callable[[], Settings]
     redis_state: RedisState
-    quota: object
     sync_fn: Callable[[], object]
     spawner: object
+    account_pool: AccountPool
     clock: Callable[[], datetime] = utcnow
-    account_pool: object | None = None
 
 
 @dataclass
@@ -80,24 +80,15 @@ class Scheduler:
         if pause != Pause.none:
             return self._skip(rep, f"pause {pause}")
 
-        managed = d.account_pool is not None and d.account_pool.has_agent_accounts()
-        if managed:
-            prover_slots = d.account_pool.available_slots("prover", settings.prover.chain())
-            triage_slots = d.account_pool.available_slots("triage", settings.triage.chain()) if settings.triage.enabled else 0
-            prover_ok = prover_slots > 0
-            triage_ok = triage_slots > 0
-            prover_reason = "no healthy prover account slots"
-        else:
-            from tlmc.wiring import single_account_quota_provider
+        snap = d.account_pool.routing_cache.get()
+        triage_route, _ = snap.resolve_role("triage")
+        triage_enabled = triage_route.enabled
 
-            prover_qprov = single_account_quota_provider(settings.prover.cli)
-            triage_qprov = single_account_quota_provider(settings.triage.cli)
-            prover_st = d.quota.check(prover_qprov, role="prover")
-            triage_st = d.quota.check(triage_qprov, role="triage") if settings.triage.enabled else None
-            prover_ok = prover_st.ok
-            triage_ok = bool(triage_st and triage_st.ok)
-            prover_slots = settings.max_parallel
-            prover_reason = f"{prover_qprov} quota: {prover_st.reason}"
+        prover_slots = d.account_pool.available_slots("prover")
+        triage_slots = d.account_pool.available_slots("triage") if triage_enabled else 0
+        prover_ok = prover_slots > 0
+        triage_ok = triage_slots > 0
+        prover_reason = "no healthy prover account slots"
 
         if not prover_ok and not triage_ok:
             return self._skip(rep, prover_reason)
@@ -105,8 +96,8 @@ class Scheduler:
         with session_scope(d.engine) as s:
             active = count_active(s)
             reserved = len(resumable_tasks(s, settings, pause, now))
-            scored_ready = not settings.triage.enabled or has_scored(s)
-        limit = settings.max_parallel if managed else concurrency_limit(settings, d.redis_state, now.timestamp())
+            scored_ready = not triage_enabled or has_scored(s)
+        limit = settings.max_parallel
         capacity = limit - active - reserved - int(triage_running)
         if capacity <= 0:
             return self._skip(rep, "no capacity")
@@ -115,7 +106,7 @@ class Scheduler:
         if not self._sync(rep):
             rep.skipped = "sync failed"
             return rep
-        if settings.triage.enabled and not triage_running and triage_ok:
+        if triage_enabled and not triage_running and triage_ok:
             with session_scope(d.engine) as s:
                 pending = has_unscored(s)
             if pending:
@@ -128,10 +119,10 @@ class Scheduler:
             if not rep.triage_spawned:
                 rep.skipped = prover_reason
             return rep
-        dispatch_cap = min(capacity, prover_slots) if managed else capacity
+        dispatch_cap = min(capacity, prover_slots)
         if dispatch_cap <= 0:
             return rep
-        order = "triage" if settings.triage.enabled else "id"
+        order = "triage" if triage_enabled else "id"
         with session_scope(d.engine) as s:
             task_ids = [create_task(s, pid).id for pid in select_candidates(s, dispatch_cap, order)]
         for tid in task_ids:

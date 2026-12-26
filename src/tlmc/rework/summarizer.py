@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import Engine
 
-from tlmc.agents.base import AgentRequest, AgentRunner
+from tlmc.accounts.models import AccountLease
+from tlmc.accounts.pool import AccountPool
+from tlmc.agents.base import (
+    AgentRequest,
+    AgentResult,
+    AgentRunner,
+    FailureKind,
+    TokenUsage,
+    compute_model_cost_usd,
+)
 from tlmc.config import Settings
+from tlmc.db.models import AgentRun
+from tlmc.db.session import session_scope
 from tlmc.isolation import build_isolation_spec
+from tlmc.redis_state import RedisState
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +99,25 @@ class _RejectionJson(BaseModel):
     action_items: list[str] = Field(default_factory=list)
 
 
+def _invoke_runner_factory(
+    factory: Callable[..., AgentRunner],
+    lease: AccountLease,
+    *,
+    timeout_hours: float,
+    extra_options: dict[str, Any],
+) -> AgentRunner:
+    sig = inspect.signature(factory)
+    kwargs: dict[str, Any] = {}
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if has_var_kw or "role" in sig.parameters:
+        kwargs["role"] = "rework"
+    if has_var_kw or "timeout_hours" in sig.parameters:
+        kwargs["timeout_hours"] = timeout_hours
+    if has_var_kw or "extra_options" in sig.parameters:
+        kwargs["extra_options"] = extra_options
+    return factory(lease, **kwargs)
+
+
 class HeuristicSummarizer:
     """Fast deterministic keyword-based fallback summarizer."""
 
@@ -150,7 +184,7 @@ class HeuristicSummarizer:
 
 
 class AgentSummarizer:
-    """AI-backed summarizer reusing the configured triage agent role."""
+    """Direct AI-backed summarizer using a caller-supplied runner (primarily for tests)."""
 
     def __init__(self, runner: AgentRunner, settings: Settings, workdir_base: Path | None = None):
         self._runner = runner
@@ -170,7 +204,7 @@ class AgentSummarizer:
             (tmp / "AGENTS.md").write_text(_AGENT_INSTRUCTIONS, encoding="utf-8")
             (tmp / "feedback.json").write_text(raw_text, encoding="utf-8")
             req = AgentRequest(
-                "triage",
+                "rework",
                 _AGENT_PROMPT,
                 tmp,
                 900,
@@ -194,6 +228,149 @@ class AgentSummarizer:
                 action_items=[x.strip()[:200] for x in parsed.action_items if x.strip()][:5],
                 known=known,
             )
+
+
+class ManagedAgentSummarizer:
+    """AI-backed summarizer that leases a managed ``rework`` account and persists ``AgentRun`` + ``cost_usd``."""
+
+    def __init__(
+        self,
+        account_pool: AccountPool,
+        runner_factory: Callable[..., AgentRunner],
+        settings_fn: Callable[[], Settings],
+        engine: Engine,
+        redis_state: RedisState,
+        workdir_base: Path | None = None,
+    ):
+        self._account_pool = account_pool
+        self._runner_factory = runner_factory
+        self._settings_fn = settings_fn
+        self._engine = engine
+        self._redis_state = redis_state
+        self._workdir_base = workdir_base
+
+    def summarize(self, raw: dict) -> Summary:
+        snap = self._account_pool.routing_cache.get()
+        role_route, _ = snap.resolve_role("rework")
+        if not role_route.enabled:
+            raise SummarizerError("rework role is disabled")
+
+        lease, reason, _ = self._account_pool.acquire_agent("rework")
+        if lease is None:
+            raise SummarizerError(f"no rework account available: {reason}")
+
+        settings = self._settings_fn()
+        timeout_s = max(60.0, role_route.timeout_hours * 3600) if role_route.timeout_hours > 0 else 900.0
+        runner = _invoke_runner_factory(
+            self._runner_factory,
+            lease,
+            timeout_hours=role_route.timeout_hours,
+            extra_options=role_route.extra_options,
+        )
+
+        raw_text = json.dumps(raw, ensure_ascii=False, indent=2)
+        if len(raw_text) > 30_000:
+            raw_text = raw_text[:30_000]
+        base = str(self._workdir_base) if self._workdir_base else None
+        if self._workdir_base:
+            self._workdir_base.mkdir(parents=True, exist_ok=True)
+
+        res: AgentResult | None = None
+        out_data: dict | None = None
+        cwd_str = ""
+        try:
+            with tempfile.TemporaryDirectory(prefix="tlmc-rework-sum-", dir=base) as td:
+                tmp = Path(td)
+                cwd_str = str(tmp)
+                (tmp / ".tlmc" / "logs").mkdir(parents=True, exist_ok=True)
+                (tmp / "AGENTS.md").write_text(_AGENT_INSTRUCTIONS, encoding="utf-8")
+                (tmp / "feedback.json").write_text(raw_text, encoding="utf-8")
+                req = AgentRequest(
+                    "rework",
+                    _AGENT_PROMPT,
+                    tmp,
+                    timeout_s,
+                    log_dir=tmp / ".tlmc" / "logs",
+                    env_overrides=lease.env_overrides,
+                    isolation=build_isolation_spec(settings, "triage"),
+                )
+                res = runner.run(req)
+                out_path = tmp / "rejection.json"
+                if res.ok and out_path.is_file():
+                    try:
+                        out_data = json.loads(out_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError) as exc:
+                        raise SummarizerError(f"invalid rejection.json: {exc}") from exc
+        finally:
+            toks = (res.input_tokens or 0) + (res.output_tokens or 0) if res else 0
+            self._account_pool.release_agent(
+                lease,
+                failure=res.failure if res else FailureKind.crash,
+                failure_code=res.failure_code if res else "exception",
+                reset_at=res.reset_at if res else None,
+                tokens_used=toks,
+            )
+            if res is not None:
+                tok = TokenUsage(
+                    input_tokens=res.input_tokens,
+                    output_tokens=res.output_tokens,
+                    cache_hit_tokens=res.cache_hit_tokens,
+                    cache_miss_tokens=res.cache_miss_tokens,
+                    cache_write_30m_tokens=res.cache_write_30m_tokens,
+                    cache_write_12h_tokens=res.cache_write_12h_tokens,
+                )
+                cost_usd = compute_model_cost_usd(lease.model_pricing, tok)
+                with session_scope(self._engine) as s:
+                    run = AgentRun(
+                        task_id=None,
+                        round_n=None,
+                        account_id=lease.account.id,
+                        account_name_snapshot=lease.account.name,
+                        provider_id=lease.provider_id,
+                        agent=res.agent,
+                        agent_profile=lease.agent_profile,
+                        model=lease.model,
+                        thinking_effort=lease.thinking_effort,
+                        role="rework",
+                        session_id=res.session_id,
+                        command=res.command,
+                        cwd=cwd_str,
+                        exit_code=res.exit_code,
+                        timed_out=res.failure == FailureKind.timeout,
+                        failure_kind=res.failure,
+                        failure_code=res.failure_code,
+                        input_tokens=res.input_tokens,
+                        output_tokens=res.output_tokens,
+                        cache_hit_tokens=res.cache_hit_tokens,
+                        cache_miss_tokens=res.cache_miss_tokens,
+                        cache_write_30m_tokens=res.cache_write_30m_tokens,
+                        cache_write_12h_tokens=res.cache_write_12h_tokens,
+                        cost_usd=cost_usd,
+                        started_at=res.started_at,
+                        ended_at=res.ended_at,
+                    )
+                    s.add(run)
+                    s.flush()
+                    run_id = run.id
+                self._redis_state.archive_enqueue({"agent_run_id": run_id})
+
+        if res is None or not res.ok:
+            exit_code = res.exit_code if res else -1
+            failure = res.failure if res else FailureKind.crash
+            raise SummarizerError(f"summarizer agent failed (exit={exit_code}, failure={failure})")
+        if out_data is None:
+            raise SummarizerError("summarizer agent did not produce rejection.json")
+        try:
+            parsed = _RejectionJson.model_validate(out_data)
+        except ValidationError as exc:
+            raise SummarizerError(f"invalid rejection.json: {exc}") from exc
+        known = parsed.category != "unknown" and bool(parsed.summary.strip() or parsed.action_items)
+        return Summary(
+            category=parsed.category,
+            summary=parsed.summary.strip()[:1000],
+            action_items=[x.strip()[:200] for x in parsed.action_items if x.strip()][:5],
+            known=known,
+        )
 
 
 class ChainSummarizer:

@@ -14,7 +14,7 @@ from tlmc.services.procs import Spawner
 from tlmc.services.resumer import Resumer, ResumerDeps
 from tlmc.services.scheduler import Scheduler, SchedulerDeps
 from tlmc.sync.run import run_sync
-from tlmc.wiring import build_account_pool, build_quota_gate
+from tlmc.wiring import build_account_pool, build_github_pool
 
 
 def build_spawner() -> Spawner:
@@ -22,23 +22,34 @@ def build_spawner() -> Spawner:
 
 
 def make_sync_fn(ctx: AppContext) -> Callable[[], object]:
-    pool = build_account_pool(ctx)
-    return lambda: run_sync(ctx.engine, load_settings(), ctx.mirror, ctx.gh, account_pool=pool)
+    gh_pool = build_github_pool(ctx)
+    return lambda: run_sync(ctx.engine, load_settings(), ctx.mirror, ctx.gh, github_pool=gh_pool)
 
 
 def build_scheduler(ctx: AppContext, spawner: Spawner) -> Scheduler:
     pool = build_account_pool(ctx)
-    return Scheduler(SchedulerDeps(
-        engine=ctx.engine, settings_fn=load_settings, redis_state=ctx.redis_state,
-        quota=build_quota_gate(ctx), sync_fn=make_sync_fn(ctx), spawner=spawner, account_pool=pool,
-    ))
+    return Scheduler(
+        SchedulerDeps(
+            engine=ctx.engine,
+            settings_fn=load_settings,
+            redis_state=ctx.redis_state,
+            sync_fn=make_sync_fn(ctx),
+            spawner=spawner,
+            account_pool=pool,
+        )
+    )
 
 
 def build_resumer(ctx: AppContext, spawner: Spawner) -> Resumer:
-    return Resumer(ResumerDeps(
-        engine=ctx.engine, settings_fn=load_settings, redis_state=ctx.redis_state,
-        quota=build_quota_gate(ctx), spawner=spawner, account_pool=build_account_pool(ctx),
-    ))
+    return Resumer(
+        ResumerDeps(
+            engine=ctx.engine,
+            settings_fn=load_settings,
+            redis_state=ctx.redis_state,
+            spawner=spawner,
+            account_pool=build_account_pool(ctx),
+        )
+    )
 
 
 def archive_roots() -> ArchiveRoots:

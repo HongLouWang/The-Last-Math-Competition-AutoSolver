@@ -18,12 +18,13 @@ from tlmc.db.models import Problem, Rejection, Submission, Task
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope, utcnow
 from tlmc.gh import GhError
+from tlmc.github_pool import GitHubAccountPool
 from tlmc.pause import effective_pause
 from tlmc.redis_state import RedisState
 from tlmc.rework.collector import collect_raw
 from tlmc.rework.policy import should_detect
 from tlmc.rework.repo import create_rework_task, effective_limit, submission_count
-from tlmc.rework.summarizer import AgentSummarizer, ChainSummarizer, HeuristicSummarizer, Summarizer
+from tlmc.rework.summarizer import ChainSummarizer, HeuristicSummarizer, ManagedAgentSummarizer, Summarizer
 from tlmc.services.common import concurrency_limit, count_active
 from tlmc.services.loop import run_loop
 from tlmc.states import COMPLETED_STATES, LocalStatus, Pause, UpstreamStatus
@@ -41,11 +42,16 @@ class ReworkDeps:
     spawner: object
     summarizer: Summarizer
     clock: Callable[[], datetime] = utcnow
-    account_pool: object | None = None
+    github_pool: GitHubAccountPool | None = None
 
 
-def _format_context(sub: Submission, kind: str, category: str | None, summary: str | None,
-                    action_items: list[str]) -> str:
+def _format_context(
+    sub: Submission,
+    kind: str,
+    category: str | None,
+    summary: str | None,
+    action_items: list[str],
+) -> str:
     lines = [
         f"Previous PR: {sub.pr_url or f'#{sub.pr_number}'}",
         f"Attempt: {sub.attempt_no}",
@@ -68,8 +74,6 @@ class ReworkService:
 
     def tick(self) -> dict[str, int]:
         settings = self.d.settings_fn()
-        if not settings.rework.enabled:
-            return {}
         rep = dict.fromkeys(("detected", "queued", "exhausted", "unknown", "finished"), 0)
         self._finish(rep)
         self._detect(settings, rep)
@@ -139,11 +143,11 @@ class ReworkService:
 
         lease = None
         active_gh = self.d.gh
-        pool = self.d.account_pool
-        if pool is not None and pool.has_github_accounts("sync"):
-            lease, _, _ = pool.acquire_github("sync")
+        gh_pool = self.d.github_pool
+        if gh_pool is not None and gh_pool.has_accounts("sync"):
+            lease, _, _ = gh_pool.acquire("sync")
             if lease is not None:
-                active_gh = GhClient(str(lease.credentials["token"]))
+                active_gh = GhClient(lease.token)
         try:
             for sub_id, pid, pr_number, pr_state, pr_comments in candidates:
                 kind = should_detect(cfg.detect, pr_state, pr_comments)
@@ -182,8 +186,8 @@ class ReworkService:
                 if not summ.known:
                     rep["unknown"] += 1
         finally:
-            if lease is not None:
-                pool.release_github(lease)
+            if lease is not None and gh_pool is not None:
+                gh_pool.release(lease)
 
     def _dispatch(self, settings: Settings, rep: dict[str, int]) -> None:
         now = self.d.clock()
@@ -237,16 +241,27 @@ class ReworkService:
 
 def build_service(ctx, spawner) -> ReworkService:
     from tlmc.paths import var_dir
-    from tlmc.wiring import build_account_pool, runner_for_role
+    from tlmc.wiring import build_account_pool, build_github_pool, runner_for_lease
 
-    settings = load_settings()
-    summarizers: list[Summarizer] = []
-    try:
-        runner = runner_for_role(settings, "triage")
-        summarizers.append(AgentSummarizer(runner, settings, workdir_base=var_dir() / "tmp"))
-    except Exception as exc:  # noqa: BLE001 - fall back to heuristic only
-        log.warning("could not initialize AI summarizer, using heuristic only: %s", exc)
-    summarizers.append(HeuristicSummarizer())
+    pool = build_account_pool(ctx)
+    gh_pool = build_github_pool(ctx)
+    summarizers: list[Summarizer] = [
+        ManagedAgentSummarizer(
+            account_pool=pool,
+            runner_factory=lambda lease, *, role="rework", timeout_hours=None, extra_options=None: runner_for_lease(
+                load_settings(),
+                lease,
+                role=role,
+                timeout_hours=timeout_hours,
+                extra_options=extra_options,
+            ),
+            settings_fn=load_settings,
+            engine=ctx.engine,
+            redis_state=ctx.redis_state,
+            workdir_base=var_dir() / "tmp",
+        ),
+        HeuristicSummarizer(),
+    ]
     return ReworkService(
         ReworkDeps(
             engine=ctx.engine,
@@ -255,7 +270,7 @@ def build_service(ctx, spawner) -> ReworkService:
             gh=ctx.gh,
             spawner=spawner,
             summarizer=ChainSummarizer(summarizers),
-            account_pool=build_account_pool(ctx),
+            github_pool=gh_pool,
         )
     )
 
