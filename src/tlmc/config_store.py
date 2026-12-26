@@ -21,32 +21,21 @@ EDITABLE: tuple[str, ...] = (
     "adaptive_concurrency",
     "pause",
     "dry_run",
-    "agent_profiles",
-    "agent_profiles.",
-    "triage.",
-    "prover.",
-    "reviewer.",
+    "triage.batch_size",
     "review.",
-    "quota.weekly_min",
-    "quota.five_hour_min",
-    "quota.triage.",
-    "quota.prover.",
-    "quota.reviewer.",
-    "quota.cache_seconds",
     "submit.",
     "pr_tracker.",
     "resumer.",
     "rework.",
+    "accounts.quota_cache_seconds",
 )
 
 PROTECTED: tuple[str, ...] = (
     "isolation.",
-    "github_id",
-    "fork_repo",
     "upstream_repo",
     "lean.",
-    "quota.glm_",
-    "accounts.",
+    "accounts.refresh_",
+    "accounts.rate_limit_",
     "control.",
 )
 
@@ -59,7 +48,10 @@ class ConfigError(Exception):
 
 
 def _match(path: str, prefixes: tuple[str, ...]) -> bool:
-    return any(path == p or (p.endswith(".") and path.startswith(p)) for p in prefixes)
+    return any(
+        path == p or ((p.endswith(".") or p.endswith("_")) and path.startswith(p))
+        for p in prefixes
+    )
 
 
 def _set(data: dict[str, Any], dotted: str, value: Any) -> Any:
