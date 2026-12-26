@@ -1,6 +1,5 @@
 import importlib.util
 import uuid
-from pathlib import Path
 
 import pytest
 

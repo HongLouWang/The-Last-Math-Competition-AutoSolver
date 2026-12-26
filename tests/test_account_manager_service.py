@@ -60,13 +60,13 @@ def test_account_manager_recovers_cooldown_refreshes_tokens_and_isolates_revoked
     rs = RedisState(fakeredis.FakeRedis())
     settings = load_settings(repo_root() / "config.example.json")
     adapters = {
-        "codex": ScriptedAdapter("codex", mode="refresh"),
+        "codex_sub": ScriptedAdapter("codex_sub", mode="refresh"),
         "agy": ScriptedAdapter("agy", mode="revoked"),
     }
     pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sbx", clock=lambda: now)
 
     with session_scope(engine) as s:
-        a_cool = Account(name="codex-cool", provider="codex", roles=["prover"], status="cooldown",
+        a_cool = Account(name="codex-cool", provider="codex_sub", roles=["prover"], status="cooldown",
                          cooldown_until=now - timedelta(minutes=1), token_expires_at=now + timedelta(minutes=5),
                          encrypted_credentials="", credentials_sha256="")
         a_rev = Account(name="agy-rev", provider="agy", roles=["reviewer"], status="active",
@@ -89,7 +89,7 @@ def test_account_manager_recovers_cooldown_refreshes_tokens_and_isolates_revoked
         c = s.get(Account, cool_id)
         assert c.status == "active"
         assert c.credentials_version == 2
-        assert ring.decrypt_json(c.id, "codex", c.encrypted_credentials)["gen"] == 2
+        assert ring.decrypt_json(c.id, "codex_sub", c.encrypted_credentials)["gen"] == 2
         r = s.get(Account, rev_id)
         assert r.status == "needs_reauth"
         assert s.query(QuotaSnapshot).filter_by(account_id=cool_id).count() == 2

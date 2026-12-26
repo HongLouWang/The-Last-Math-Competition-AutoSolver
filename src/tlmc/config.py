@@ -17,7 +17,6 @@ from tlmc.agents.spec import (
     AgentProfileSpec,
     CodingAgentId,
     ResolvedAgentSpec,
-    agy_model_has_tier_suffix,
     validate_agent_profile_fields,
 )
 

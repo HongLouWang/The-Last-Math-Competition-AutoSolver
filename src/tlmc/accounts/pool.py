@@ -28,7 +28,6 @@ from tlmc.accounts.sandbox import SandboxManager
 from tlmc.accounts.selector import CandidateInput, rank_candidates
 from tlmc.agents.base import FailureKind
 from tlmc.agents.spec import (
-    LEGACY_CLI_TO_ACCOUNT_PROVIDER,
     CodingAgentId,
     ResolvedAgentSpec,
     normalize_legacy_account_provider,

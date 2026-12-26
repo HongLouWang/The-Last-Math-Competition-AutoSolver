@@ -22,6 +22,9 @@ class FakeAdapter:
         self.provider = provider
         self.remaining = remaining
 
+    def compatible_coding_agents(self, creds: dict, metadata: dict | None = None) -> set[str]:
+        return {"zai": {"zcode"}, "codex_sub": {"codex"}}.get(self.provider, set())
+
     def watched_files(self, home: Path) -> dict[str, Path]:
         return {}
 
@@ -55,15 +58,15 @@ def test_account_pool_acquire_rate_limit_cooldown_and_pinned_behavior(engine, tm
     ring = MasterKeyRing.from_sources(None, generate_master_key(), None)
     rs = RedisState(fakeredis.FakeRedis())
     settings = load_settings(repo_root() / "config.example.json")
-    adapters = {"zcode": FakeAdapter("zcode"), "codex": FakeAdapter("codex")}
+    adapters = {"zai": FakeAdapter("zai"), "codex_sub": FakeAdapter("codex_sub")}
     pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sandboxes")
 
     assert pool.is_managed_mode() is False
 
     with session_scope(engine) as s:
-        a1 = Account(name="z1", provider="zcode", roles=["prover"], priority=10, max_concurrent=1,
+        a1 = Account(name="z1", provider="zai", roles=["prover"], priority=10, max_concurrent=1,
                      encrypted_credentials="", credentials_sha256="")
-        a2 = Account(name="z2", provider="zcode", roles=["prover"], priority=20, max_concurrent=1,
+        a2 = Account(name="z2", provider="zai", roles=["prover"], priority=20, max_concurrent=1,
                      encrypted_credentials="", credentials_sha256="")
         s.add_all([a1, a2])
         s.flush()

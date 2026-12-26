@@ -11,13 +11,13 @@ from tlmc.accounts.crypto import generate_master_key
 from tlmc.config import Settings, repo_root
 from tlmc.control import register_all
 from tlmc.control.registry import ACTIONS, ControlError
+from tlmc.db.models import Base
+from tlmc.redis_state import RedisState
 
 
 def dispatch(ctx, action: str, body: dict, actor: str):
     act = ACTIONS[action]
     return act.handler(ctx, act.model.model_validate(body), actor)
-from tlmc.db.models import Base
-from tlmc.redis_state import RedisState
 
 
 @pytest.fixture

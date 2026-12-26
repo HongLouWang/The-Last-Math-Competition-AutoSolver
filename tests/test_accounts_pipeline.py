@@ -34,6 +34,9 @@ class StubAdapter:
     def __init__(self, provider: str):
         self.provider = provider
 
+    def compatible_coding_agents(self, creds: dict, metadata: dict | None = None) -> set[str]:
+        return {"zai": {"zcode"}, "codex_sub": {"codex"}, "agy": {"agy"}}.get(self.provider, set())
+
     def watched_files(self, home: Path):
         return {}
 
@@ -89,11 +92,11 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
     cfg_path.write_text(json.dumps(raw_cfg), encoding="utf-8")
     settings = load_settings(cfg_path)
 
-    adapters = {p: StubAdapter(p) for p in ("zcode", "agy", "codex", "github")}
+    adapters = {p: StubAdapter(p) for p in ("zai", "agy", "codex_sub", "github")}
     pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sandboxes")
 
-    codex_a1 = _seed_account(engine, ring, "codex-1", "codex", ["prover", "reviewer"], priority=10)
-    _seed_account(engine, ring, "codex-2", "codex", ["prover", "reviewer"], priority=20)
+    codex_a1 = _seed_account(engine, ring, "codex-1", "codex_sub", ["prover", "reviewer"], priority=10)
+    _seed_account(engine, ring, "codex-2", "codex_sub", ["prover", "reviewer"], priority=20)
     agy_r1 = _seed_account(engine, ring, "agy-1", "agy", ["reviewer"], priority=10)
 
     seed_problems(engine, ["00000000001"])
@@ -138,7 +141,7 @@ def test_sticky_prover_distinct_reviewer_and_pinned_pause(engine, tmp_path: Path
     with session_scope(engine) as s:
         t = s.get(Task, tid)
         assert t.prover_account_id == codex_a1
-        assert t.prover_provider == "codex"
+        assert t.prover_provider == "codex_sub"
         assert t.prover_session_id == "thr_round1"
         rnd1 = s.query(Round).filter_by(task_id=tid, n=1).one()
         assert rnd1.reviewer_account_id == agy_r1
@@ -175,9 +178,9 @@ def test_reviewer_rate_limit_immediate_failover(engine, tmp_path: Path):
     cfg_path.write_text(json.dumps(raw_cfg), encoding="utf-8")
     settings = load_settings(cfg_path)
 
-    adapters = {p: StubAdapter(p) for p in ("zcode", "agy", "codex", "github")}
+    adapters = {p: StubAdapter(p) for p in ("zai", "agy", "codex_sub", "github")}
     pool = AccountPool(engine, lambda: settings, rs, ring, adapters, tmp_path / "sandboxes")
-    _seed_account(engine, ring, "zcode-1", "zcode", ["prover"], priority=10)
+    _seed_account(engine, ring, "zcode-1", "zai", ["prover"], priority=10)
     _seed_account(engine, ring, "agy-primary", "agy", ["reviewer"], priority=10)
     agy_backup = _seed_account(engine, ring, "agy-backup", "agy", ["reviewer"], priority=20)
 
