@@ -1,4 +1,4 @@
-"""Open protocol API account adapters (openai_compat, anthropic_compat, gemini_api)."""
+"""Open protocol API account adapters (generic MeteredApiAdapter + legacy compat aliases)."""
 
 from __future__ import annotations
 
@@ -19,8 +19,14 @@ from tlmc.quota.base import QuotaReading
 
 OPEN_CLI_AGENTS: frozenset[CodingAgentId] = frozenset({"zcode", "opencode", "mcode"})
 
-
 _OPENAI_COMPAT_ENDPOINT_SUFFIXES: tuple[str, ...] = ("/chat/completions", "/responses")
+
+_DEFAULT_BASE_URL_BY_PROTOCOL: dict[RuntimeProtocol, str] = {
+    "openai_chat": "https://api.openai.com/v1",
+    "openai_responses": "https://api.openai.com/v1",
+    "anthropic_messages": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+}
 
 
 def normalize_openai_compat_base_url(raw: str | None) -> str | None:
@@ -54,6 +60,7 @@ class _BaseOpenApiAdapter:
     provider: ProviderId
     default_base_url: str
     default_protocol: RuntimeProtocol
+    _custom_headers: dict[str, str]
 
     def watched_files(self, home: Path) -> dict[str, Path]:
         return {}
@@ -90,13 +97,17 @@ class _BaseOpenApiAdapter:
             return None
         meta = metadata or {}
         base_url = self._normalize_base_url(creds.get("base_url") or meta.get("base_url"))
-        headers = creds.get("headers") if isinstance(creds.get("headers"), dict) else {}
+        merged_headers: dict[str, str] = dict(getattr(self, "_custom_headers", {}) or {})
+        raw_headers = creds.get("headers") if isinstance(creds.get("headers"), dict) else {}
+        for k, v in raw_headers.items():
+            if k and v is not None:
+                merged_headers[str(k)] = str(v)
         return RuntimeProviderOverlay(
             provider_id="tlmc-runtime",
             protocol=self._protocol_for(creds, meta),
             base_url=base_url,
             api_key=api_key,
-            headers={str(k): str(v) for k, v in headers.items() if k and v},
+            headers=merged_headers,
         )
 
     def build_env(
@@ -135,7 +146,7 @@ class _BaseOpenApiAdapter:
 
     def refresh_if_needed(
         self,
-        account: AccountRecord,
+        account: AccountRecord | None,
         home: Path | None,
         creds: dict[str, Any],
         now: datetime,
@@ -146,7 +157,7 @@ class _BaseOpenApiAdapter:
 
     def probe_quota(
         self,
-        account: AccountRecord,
+        account: AccountRecord | None,
         home: Path | None,
         creds: dict[str, Any],
     ) -> list[QuotaReading]:
@@ -154,6 +165,34 @@ class _BaseOpenApiAdapter:
             QuotaReading(str(self.provider), "5h", 1.0, None),
             QuotaReading(str(self.provider), "weekly", 1.0, None),
         ]
+
+
+class MeteredApiAdapter(_BaseOpenApiAdapter):
+    """Generic parameterized adapter for any named ``metered_api`` provider."""
+
+    def __init__(
+        self,
+        provider_id: str,
+        protocol: RuntimeProtocol = "openai_chat",
+        base_url: str | None = None,
+        custom_headers: dict[str, str] | None = None,
+    ):
+        self.provider: ProviderId = provider_id
+        self.default_protocol: RuntimeProtocol = protocol
+        fallback_base = _DEFAULT_BASE_URL_BY_PROTOCOL.get(protocol, "https://api.openai.com/v1")
+        self.default_base_url: str = self._normalize_for_protocol(protocol, base_url, fallback_base)
+        self._custom_headers: dict[str, str] = {
+            str(k): str(v) for k, v in (custom_headers or {}).items() if k and v is not None
+        }
+
+    @staticmethod
+    def _normalize_for_protocol(protocol: RuntimeProtocol, raw: str | None, fallback: str) -> str:
+        if protocol in ("openai_chat", "openai_responses"):
+            return normalize_openai_compat_base_url(raw) or fallback
+        return _clean_base_url(raw, fallback)
+
+    def _normalize_base_url(self, raw: str | None) -> str:
+        return self._normalize_for_protocol(self.default_protocol, raw, self.default_base_url)
 
 
 class OpenAICompatAdapter(_BaseOpenApiAdapter):

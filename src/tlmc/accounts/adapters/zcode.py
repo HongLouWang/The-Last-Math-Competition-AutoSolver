@@ -1,4 +1,4 @@
-"""Z.ai / BigModel (`zai`) GLM Coding Plan & API Key account adapter."""
+"""Z.ai / BigModel (`zai_sub`) GLM Coding Plan account adapter (cli_oauth & coding_plan_key)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,15 @@ ZAI_DEFAULT_QUOTA_HOST = {
 
 
 class ZCodeAdapter:
-    provider: ProviderId = "zai"
+    """Adapter for the built-in `zai_sub` subscription provider.
+
+    Supports both ``cli_oauth`` (native ``zcode`` CLI only) and ``coding_plan_key``
+    (``zcode``, ``opencode``, ``mcode`` via the ``/api/coding/paas/v4`` overlay),
+    while always probing ``/api/monitor/usage/quota/limit`` (with ZCode log fallback).
+    Never calls ``POST /api/v1/coding-plan/reset/status``.
+    """
+
+    provider: ProviderId = "zai_sub"
 
     def __init__(
         self,
@@ -89,13 +97,25 @@ class ZCodeAdapter:
         return str(creds.get("api_key") or "").strip()
 
     def _quota_key(self, creds: dict[str, Any]) -> str:
-        return str(creds.get("zai_api_key") or creds.get("api_key") or "").strip()
+        return str(
+            creds.get("api_key") or creds.get("monitor_api_key") or creds.get("zai_api_key") or ""
+        ).strip()
+
+    def _auth_method(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None) -> str | None:
+        meta = metadata or {}
+        raw = meta.get("auth_method") or creds.get("auth_method")
+        return str(raw).strip() if raw else None
 
     def compatible_coding_agents(
         self,
         creds: dict[str, Any],
         metadata: dict[str, Any] | None = None,
     ) -> frozenset[CodingAgentId]:
+        auth_method = self._auth_method(creds, metadata)
+        if auth_method == "cli_oauth":
+            return frozenset({"zcode"}) if creds.get("credentials_json") else frozenset()
+        if auth_method == "coding_plan_key":
+            return frozenset({"zcode", "opencode", "mcode"}) if self._raw_api_key(creds) else frozenset()
         if self._raw_api_key(creds):
             return frozenset({"zcode", "opencode", "mcode"})
         if creds.get("credentials_json"):
@@ -107,6 +127,9 @@ class ZCodeAdapter:
         creds: dict[str, Any],
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeProviderOverlay | None:
+        auth_method = self._auth_method(creds, metadata)
+        if auth_method == "cli_oauth":
+            return None
         api_key = self._raw_api_key(creds)
         if not api_key:
             return None
@@ -154,7 +177,7 @@ class ZCodeAdapter:
                 return k[-48:]
         if self._raw_api_key(creds):
             region = str(creds.get("region") or "global")
-            return f"zai-api-key ({region})"
+            return f"zai-coding-plan-key ({region})"
         return None
 
     def _auth_value(self, token: str) -> str:
@@ -167,9 +190,18 @@ class ZCodeAdapter:
             return ZAI_DEFAULT_QUOTA_HOST[region] + QUOTA_PATH
         return self._url
 
+    def _account_meta(self, account: AccountRecord | None) -> dict[str, Any]:
+        if account is None:
+            return {}
+        meta = dict(account.metadata_json or {})
+        region = getattr(account, "region", None)
+        if region and "region" not in meta:
+            meta["region"] = region
+        return meta
+
     def refresh_if_needed(
         self,
-        account: AccountRecord,
+        account: AccountRecord | None,
         home: Path | None,
         creds: dict[str, Any],
         now: datetime,
@@ -179,34 +211,51 @@ class ZCodeAdapter:
         api_key = self._quota_key(creds)
         if api_key and force:
             resp = self._client.get(
-                self._quota_url(creds, account.metadata_json),
+                self._quota_url(creds, self._account_meta(account)),
                 headers={"Authorization": self._auth_value(api_key), "Content-Type": "application/json"},
             )
             if resp.status_code in (401, 403):
                 raise AuthRevokedError(f"Z.ai quota token rejected with HTTP {resp.status_code}")
         return RefreshOutcome(False, creds, None, self.infer_subject(creds))
 
-    def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
+    def probe_quota(
+        self,
+        account: AccountRecord | None,
+        home: Path | None,
+        creds: dict[str, Any],
+    ) -> list[QuotaReading]:
         api_key = self._quota_key(creds)
         log_dir = (home / ".zcode" / "cli" / "log") if home is not None else Path.home() / ".zcode" / "cli" / "log"
         if api_key:
             try:
                 resp = self._client.get(
-                    self._quota_url(creds, account.metadata_json),
+                    self._quota_url(creds, self._account_meta(account)),
                     headers={"Authorization": self._auth_value(api_key), "Content-Type": "application/json"},
                 )
                 if resp.status_code in (401, 403):
                     raise AuthRevokedError(f"Z.ai quota token rejected with HTTP {resp.status_code}")
                 resp.raise_for_status()
-                return [QuotaReading("zai", r.window, r.remaining, r.reset_at) for r in parse_glm_quota(resp.json())]
+                return [
+                    QuotaReading(str(self.provider), r.window, r.remaining, r.reset_at)
+                    for r in parse_glm_quota(resp.json())
+                ]
             except AuthRevokedError:
                 raise
             except (httpx.HTTPError, ValueError, KeyError, QuotaProbeError) as exc:
                 blocked = latest_quota_block(log_dir, datetime.now(UTC))
                 if blocked:
-                    return [QuotaReading("zai", "5h", 0.0, blocked), QuotaReading("zai", "weekly", 0.0, blocked)]
+                    return [
+                        QuotaReading(str(self.provider), "5h", 0.0, blocked),
+                        QuotaReading(str(self.provider), "weekly", 0.0, blocked),
+                    ]
                 raise QuotaProbeError(f"Z.ai/GLM quota unavailable: {type(exc).__name__}") from exc
         blocked = latest_quota_block(log_dir, datetime.now(UTC))
         if blocked:
-            return [QuotaReading("zai", "5h", 0.0, blocked), QuotaReading("zai", "weekly", 0.0, blocked)]
-        return [QuotaReading("zai", "5h", 1.0, None), QuotaReading("zai", "weekly", 1.0, None)]
+            return [
+                QuotaReading(str(self.provider), "5h", 0.0, blocked),
+                QuotaReading(str(self.provider), "weekly", 0.0, blocked),
+            ]
+        return [
+            QuotaReading(str(self.provider), "5h", 1.0, None),
+            QuotaReading(str(self.provider), "weekly", 1.0, None),
+        ]

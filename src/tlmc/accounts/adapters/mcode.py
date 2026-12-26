@@ -1,4 +1,4 @@
-"""MiniMax (`minimax`) Coding Plan & API Key account adapter."""
+"""MiniMax (`minimax_sub`) Coding Plan account adapter (cli_oauth & coding_plan_key)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ MINIMAX_DEFAULT_API_BASE = {
 
 
 class MCodeAdapter:
-    provider: ProviderId = "minimax"
+    """Adapter for the built-in ``minimax_sub`` subscription provider."""
+
+    provider: ProviderId = "minimax_sub"
 
     def watched_files(self, home: Path) -> dict[str, Path]:
         base = home / ".minimax"
@@ -72,11 +74,21 @@ class MCodeAdapter:
     def _raw_api_key(self, creds: dict[str, Any]) -> str:
         return str(creds.get("api_key") or "").strip()
 
+    def _auth_method(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None) -> str | None:
+        meta = metadata or {}
+        raw = meta.get("auth_method") or creds.get("auth_method")
+        return str(raw).strip() if raw else None
+
     def compatible_coding_agents(
         self,
         creds: dict[str, Any],
         metadata: dict[str, Any] | None = None,
     ) -> frozenset[CodingAgentId]:
+        auth_method = self._auth_method(creds, metadata)
+        if auth_method == "cli_oauth":
+            return frozenset({"mcode"}) if (creds.get("auth_json") or creds.get("credentials_json")) else frozenset()
+        if auth_method == "coding_plan_key":
+            return frozenset({"mcode", "zcode", "opencode"}) if self._raw_api_key(creds) else frozenset()
         if self._raw_api_key(creds):
             return frozenset({"mcode", "zcode", "opencode"})
         if creds.get("auth_json") or creds.get("credentials_json"):
@@ -88,6 +100,9 @@ class MCodeAdapter:
         creds: dict[str, Any],
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeProviderOverlay | None:
+        auth_method = self._auth_method(creds, metadata)
+        if auth_method == "cli_oauth":
+            return None
         api_key = self._raw_api_key(creds)
         if not api_key:
             return None
@@ -160,12 +175,12 @@ class MCodeAdapter:
                     return str(obj[key])
         if self._raw_api_key(creds):
             region = str(creds.get("region") or "global")
-            return f"minimax-api-key ({region})"
+            return f"minimax-coding-plan-key ({region})"
         return None
 
     def refresh_if_needed(
         self,
-        account: AccountRecord,
+        account: AccountRecord | None,
         home: Path | None,
         creds: dict[str, Any],
         now: datetime,
@@ -174,5 +189,13 @@ class MCodeAdapter:
     ) -> RefreshOutcome:
         return RefreshOutcome(False, creds, self.infer_expiry(creds), self.infer_subject(creds))
 
-    def probe_quota(self, account: AccountRecord, home: Path | None, creds: dict[str, Any]) -> list[QuotaReading]:
-        return [QuotaReading("minimax", "5h", 1.0, None), QuotaReading("minimax", "weekly", 1.0, None)]
+    def probe_quota(
+        self,
+        account: AccountRecord | None,
+        home: Path | None,
+        creds: dict[str, Any],
+    ) -> list[QuotaReading]:
+        return [
+            QuotaReading(str(self.provider), "5h", 1.0, None),
+            QuotaReading(str(self.provider), "weekly", 1.0, None),
+        ]
