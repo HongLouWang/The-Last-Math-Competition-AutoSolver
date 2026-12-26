@@ -12,7 +12,6 @@ from tlmc.agents.zcode import (
     sum_token_usage,
     sum_tokens,
 )
-from tlmc.config import ProverCfg
 from tlmc.proc import CmdResult
 
 NOW = datetime(2026, 12, 22, 2, 0, tzinfo=UTC)
@@ -73,7 +72,7 @@ def test_runner_builds_command_and_detects_model_mismatch(tmp_path: Path):
 
     log_dir = tmp_path / "log"
     log_dir.mkdir()
-    r = ZCodeRunner(ProverCfg(), runner=fake_run, db_path=db, log_dir=log_dir)
+    r = ZCodeRunner(model="GLM-5.4", thinking_effort="max", runner=fake_run, db_path=db, log_dir=log_dir)
     res = r.run(AgentRequest("prover", "do it", ws, 60, resume_session="sess_new"))
     assert seen["args"][:4] == ["zcode", "-p", "do it", "--cwd"] and "--resume" in seen["args"]
     assert res.session_id == "sess_new"
@@ -90,7 +89,7 @@ def test_per_task_db_sets_env(tmp_path: Path):
         return cmd()
 
     (tmp_path / "log").mkdir()
-    r = ZCodeRunner(ProverCfg(session_db_per_task=True), runner=fake_run, db_path=tmp_path / "x.sqlite",
+    r = ZCodeRunner(session_db_per_task=True, runner=fake_run, db_path=tmp_path / "x.sqlite",
                     log_dir=tmp_path / "log")
     r.run(AgentRequest("prover", "p", ws, 60))
     assert seen["env"]["ZCODE_SESSION_DB_PATH"] == str(ws / ".tlmc" / "zcode-db.sqlite")
@@ -133,7 +132,7 @@ def test_read_model_selection_ignores_synthetic_runtime_messages(tmp_path: Path)
 
     log_dir = tmp_path / "log"
     log_dir.mkdir()
-    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=db, log_dir=log_dir)
+    r = ZCodeRunner(model="GLM-5.4", thinking_effort="max", runner=lambda args, **kw: cmd(), db_path=db, log_dir=log_dir)
     res = r.run(AgentRequest("prover", "do it", ws, 60, resume_session="sess_new"))
     assert res.ok is True
     assert res.failure is None
@@ -220,7 +219,7 @@ def test_zcode_records_cache_hit_and_miss_tokens(tmp_path: Path):
 
     log_dir = tmp_path / "log"
     log_dir.mkdir()
-    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=db, log_dir=log_dir)
+    r = ZCodeRunner(model="GLM-5.4", thinking_effort="max", runner=lambda args, **kw: cmd(), db_path=db, log_dir=log_dir)
     res = r.run(AgentRequest("prover", "do it", ws, 60, resume_session="sess_new"))
     assert res.ok
     assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
@@ -253,7 +252,8 @@ def test_zcode_parses_usage_from_json_stdout_when_sandbox_db_missing(tmp_path: P
         return CmdResult(args, 0, json.dumps(payload), "", False, False, NOW, NOW + timedelta(seconds=5))
 
     r = ZCodeRunner(
-        ProverCfg(model="gpt-6.3-astra", reasoning_level=None, thinking_effort=None),
+        model="gpt-6.3-astra",
+        thinking_effort=None,
         runner=fake_run,
         db_path=tmp_path / "nonexistent.sqlite",
         log_dir=tmp_path / "nonexistent_log",
@@ -288,7 +288,7 @@ def test_zcode_falls_back_to_default_db_when_sandbox_db_missing(tmp_path: Path):
     log_dir = tmp_path / "log"
     log_dir.mkdir()
 
-    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=default_db, log_dir=log_dir)
+    r = ZCodeRunner(model="GLM-5.4", thinking_effort="max", runner=lambda args, **kw: cmd(), db_path=default_db, log_dir=log_dir)
     res = r.run(
         AgentRequest(
             "prover",
@@ -323,7 +323,7 @@ def test_zcode_falls_back_when_sandbox_db_is_stale(tmp_path: Path):
     log_dir = tmp_path / "log"
     log_dir.mkdir()
 
-    r = ZCodeRunner(ProverCfg(), runner=lambda args, **kw: cmd(), db_path=default_db, log_dir=log_dir)
+    r = ZCodeRunner(model="GLM-5.4", thinking_effort="max", runner=lambda args, **kw: cmd(), db_path=default_db, log_dir=log_dir)
     res = r.run(
         AgentRequest(
             "prover",

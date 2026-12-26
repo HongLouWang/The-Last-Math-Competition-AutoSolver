@@ -7,10 +7,10 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from tlmc.agents.base import AgentRequest, AgentResult, FailureKind, parse_usage_tokens
 from tlmc.agents.spec import STRIPPED_SUBSCRIPTION_ENV_KEYS
-from tlmc.config import ReviewerCfg
 from tlmc.isolation import isolated_execution
 from tlmc.proc import Runner, run_cmd
 from tlmc.quota.base import QuotaProbeError
@@ -50,16 +50,40 @@ def transcript_path(conversation_id: str) -> Path | None:
 class AgyRunner:
     name = "agy"
 
-    def __init__(self, cfg: ReviewerCfg, schema_path: Path, runner: Runner = run_cmd, quota_probe=None):
-        self.cfg = cfg
+    def __init__(
+        self,
+        cfg: Any | None = None,
+        schema_path: Path | None = None,
+        runner: Runner = run_cmd,
+        quota_probe=None,
+        *,
+        model: str | None = None,
+        thinking_effort: str | None = None,
+        timeout_hours: float = 6.0,
+        isolated_project: bool | None = None,
+    ):
+        if isinstance(cfg, Path) and schema_path is None:
+            schema_path, cfg = cfg, None
+        self.model = model if model is not None else (getattr(cfg, "model", None) or "gemini-4-carbon-high")
+        if thinking_effort is not None:
+            self.thinking_effort: str | None = thinking_effort
+        elif cfg is not None:
+            cfg_te = getattr(cfg, "thinking_effort", None)
+            self.thinking_effort = cfg_te if cfg_te is not None else getattr(cfg, "effort", None)
+        else:
+            self.thinking_effort = None
+        self.timeout_hours = float(getattr(cfg, "timeout_hours", timeout_hours) if cfg is not None else timeout_hours)
+        self.isolated_project = bool(
+            isolated_project if isolated_project is not None else getattr(cfg, "isolated_project", True)
+        )
         self._schema = schema_path
         self._run = runner
         self._probe = quota_probe
 
     def build_command(self, req: AgentRequest, schema_path: Path | None = None) -> list[str]:
-        args = ["agy", "-p", req.prompt, "--model", self.cfg.model]
-        if self.cfg.effort:  # spike S4: never combine --effort with a tier-suffixed model id
-            args += ["--effort", self.cfg.effort]
+        args = ["agy", "-p", req.prompt, "--model", self.model]
+        if self.thinking_effort:  # spike S4: never combine --effort with a tier-suffixed model id
+            args += ["--effort", self.thinking_effort]
         if req.env_overrides and req.env_overrides.get("TLMC_AGY_MANAGED") == "1":
             args += ["--no-server"]
         if req.resume_session and req.role != "reviewer":
@@ -68,7 +92,7 @@ class AgyRunner:
                  "--dangerously-skip-permissions"]
         if req.role == "reviewer":
             args += ["--json-schema", str(schema_path or self._schema)]
-            if self.cfg.isolated_project:
+            if self.isolated_project:
                 args += ["--project", "tlmc-review"]
         return args
 

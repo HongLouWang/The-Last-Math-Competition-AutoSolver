@@ -8,6 +8,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from tlmc.accounts.models import RuntimeProviderOverlay
 from tlmc.accounts.sandbox import atomic_write_0600
@@ -19,7 +20,6 @@ from tlmc.agents.base import (
     TokenUsageAccumulator,
     parse_usage_tokens,
 )
-from tlmc.config import ProverCfg
 from tlmc.isolation import isolated_execution
 from tlmc.proc import CmdResult, Runner, run_cmd
 from tlmc.quota.glm import QUOTA_CODES, RATE_CODES, failure_code, failure_message, parse_reset_time, scan_zcode_failures
@@ -226,7 +226,7 @@ class ZCodeRunner:
 
     def __init__(
         self,
-        cfg: ProverCfg | None = None,
+        cfg: Any | None = None,
         runner: Runner = run_cmd,
         db_path: Path = ZCODE_DB,
         log_dir: Path = ZCODE_LOG_DIR,
@@ -234,27 +234,33 @@ class ZCodeRunner:
         *,
         model: str | None = None,
         thinking_effort: str | None = None,
-        session_db_per_task: bool = False,
+        timeout_hours: float = 48.0,
+        session_db_per_task: bool | None = None,
         runtime_overlay: RuntimeProviderOverlay | None = None,
     ):
-        eff_level = thinking_effort if thinking_effort is not None else reasoning_level
-        self.cfg = cfg or ProverCfg(
-            cli="zcode",
-            model=model or "GLM-5.4",
-            reasoning_level=eff_level,
-            thinking_effort=eff_level,
-            session_db_per_task=session_db_per_task,
+        self.model = model if model is not None else (getattr(cfg, "model", None) or "GLM-5.4")
+        if thinking_effort is not None:
+            eff_level: str | None = thinking_effort
+        elif reasoning_level is not None:
+            eff_level = reasoning_level
+        elif cfg is not None:
+            cfg_te = getattr(cfg, "thinking_effort", None)
+            eff_level = cfg_te if cfg_te is not None else getattr(cfg, "reasoning_level", None)
+        else:
+            eff_level = None
+        self.thinking_effort = eff_level
+        self.timeout_hours = float(getattr(cfg, "timeout_hours", timeout_hours) if cfg is not None else timeout_hours)
+        self.session_db_per_task = bool(
+            session_db_per_task if session_db_per_task is not None else getattr(cfg, "session_db_per_task", False)
         )
         self._run = runner
         self._db = db_path
         self._log_dir = log_dir
-        self._level = eff_level if eff_level is not None else (
-            self.cfg.thinking_effort if self.cfg.thinking_effort is not None else self.cfg.reasoning_level
-        )
+        self._level = eff_level
         self._runtime_overlay = runtime_overlay
 
     def db_for(self, cwd: Path) -> Path:
-        return cwd / ".tlmc" / "zcode-db.sqlite" if self.cfg.session_db_per_task else self._db
+        return cwd / ".tlmc" / "zcode-db.sqlite" if self.session_db_per_task else self._db
 
     def build_command(self, req: AgentRequest) -> list[str]:
         args = ["zcode", "-p", req.prompt, "--cwd", str(req.cwd), "--mode", "yolo", "--json"]
@@ -265,7 +271,7 @@ class ZCodeRunner:
     def run(self, req: AgentRequest) -> AgentResult:
         overrides = dict(req.env_overrides or {})
         zcode_home = Path(overrides["ZCODE_HOME"]) if "ZCODE_HOME" in overrides else None
-        per_task_db = req.cwd / ".tlmc" / "zcode-db.sqlite" if self.cfg.session_db_per_task else None
+        per_task_db = req.cwd / ".tlmc" / "zcode-db.sqlite" if self.session_db_per_task else None
         if per_task_db is not None:
             per_task_db.parent.mkdir(parents=True, exist_ok=True)
             overrides["ZCODE_SESSION_DB_PATH"] = str(per_task_db)
@@ -274,11 +280,11 @@ class ZCodeRunner:
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         overlay_path: Path | None = None
-        if self._runtime_overlay is not None or self.cfg.model:
+        if self._runtime_overlay is not None or self.model:
             base_p = (zcode_home / "v2" / "provider_config.json") if zcode_home else (ZCODE_HOME / "v2" / "provider_config.json")
             overlay_doc = _build_zcode_overlay_config(
                 base_p,
-                model=self.cfg.model,
+                model=self.model,
                 reasoning_level=self._level,
                 runtime_overlay=self._runtime_overlay,
             )
@@ -352,7 +358,7 @@ class ZCodeRunner:
         if session and active_db.exists():
             sel = read_model_selection(active_db, session) or {}
             level = (sel.get("options") or {}).get("reasoningLevel")
-            model_bad = bool(self.cfg.model and sel.get("modelId") != self.cfg.model)
+            model_bad = bool(self.model and sel.get("modelId") != self.model)
             level_bad = bool(
                 self._level is not None
                 and level != self._level

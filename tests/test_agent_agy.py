@@ -4,7 +4,6 @@ from pathlib import Path
 
 from tlmc.agents.agy import AgyRunner, parse_print_result, response_text
 from tlmc.agents.base import AgentRequest, FailureKind
-from tlmc.config import ReviewerCfg
 from tlmc.proc import CmdResult
 from tlmc.quota.base import QuotaReading
 
@@ -29,7 +28,7 @@ def test_parse_print_result_variants():
 
 def test_success_and_command(tmp_path: Path):
     run = fake(json.dumps(OK))
-    r = AgyRunner(ReviewerCfg(isolated_project=True), tmp_path / "schema.json", runner=run)
+    r = AgyRunner(schema_path=tmp_path / "schema.json", isolated_project=True, runner=run)
     res = r.run(AgentRequest("reviewer", "review", tmp_path, 3600))
     assert res.ok and res.session_id == "c-1" and res.output_text == "{\"pass\": true}"
     assert (res.input_tokens, res.output_tokens) == (10, 3)
@@ -51,7 +50,7 @@ def test_agy_records_cache_hit_and_miss_tokens(tmp_path: Path):
             "total_tokens": 13114,
         },
     }
-    res = AgyRunner(ReviewerCfg(), tmp_path / "schema.json", runner=fake(json.dumps(payload))).run(
+    res = AgyRunner(schema_path=tmp_path / "schema.json", runner=fake(json.dumps(payload))).run(
         AgentRequest("reviewer", "review", tmp_path, 3600)
     )
     assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
@@ -70,13 +69,13 @@ class Probe:
 
 def test_quota_failure_uses_probe_reset(tmp_path: Path):
     run = fake("", rc=1, stderr="Error: RESOURCE_EXHAUSTED: quota exceeded")
-    res = AgyRunner(ReviewerCfg(), tmp_path / "s.json", runner=run, quota_probe=Probe()).run(
+    res = AgyRunner(schema_path=tmp_path / "s.json", runner=run, quota_probe=Probe()).run(
         AgentRequest("reviewer", "r", tmp_path, 60))
     assert res.failure == FailureKind.quota and res.reset_at == datetime(2026, 12, 24, tzinfo=UTC)
 
 
 def test_other_failure_is_crash(tmp_path: Path):
-    res = AgyRunner(ReviewerCfg(), tmp_path / "s.json", runner=fake("", rc=1, stderr="boom")).run(
+    res = AgyRunner(schema_path=tmp_path / "s.json", runner=fake("", rc=1, stderr="boom")).run(
         AgentRequest("reviewer", "r", tmp_path, 60))
     assert res.failure == FailureKind.crash
 
@@ -90,7 +89,7 @@ def test_agy_runner_managed_prover_uses_no_server_and_omits_review_schema(tmp_pa
         captured["env"] = env
         return CmdResult(args, 0, '{"status":"SUCCESS","conversation_id":"conv_2","response":"done"}', "", False, False, now, now)
 
-    runner = AgyRunner(ReviewerCfg(), tmp_path / "review.schema.json", runner=fake_run)
+    runner = AgyRunner(schema_path=tmp_path / "review.schema.json", runner=fake_run)
     req = AgentRequest(
         "prover", "Continue proof", tmp_path, 600, resume_session="conv_1",
         env_overrides={"HOME": "/sbx/home", "TLMC_AGY_MANAGED": "1"},
