@@ -140,72 +140,79 @@ def handle_status(ctx: Any, _body: EmptyBody, _actor: str) -> dict[str, Any]:
 
 @register("quota", "read", EmptyBody)
 def handle_quota(ctx: Any, _body: EmptyBody, _actor: str) -> dict[str, Any]:
-    from tlmc.accounts.pool import row_to_record
+    from pathlib import Path
+
+    from tlmc.accounts.pool import AccountPool, row_to_record
     from tlmc.db.models import Account
     from tlmc.db.session import utcnow
-    from tlmc.wiring import build_account_pool, build_quota_gate, single_account_quota_provider
+    from tlmc.paths import accounts_dir
+    from tlmc.routing.cache import RoutingSnapshotCache
+    from tlmc.wiring import build_keyring
 
-    settings = _settings_for(ctx)
-    pool = build_account_pool(ctx)
-    if not pool.is_managed_mode():
-        gate = build_quota_gate(ctx)
-        roles: dict[str, Any] = {}
-        for role in ("triage", "prover", "reviewer"):
-            provider = single_account_quota_provider(getattr(settings, role).cli)
-            try:
-                st = gate.check(provider, role=role)
-                w_min, h_min = settings.quota.thresholds_for(role)
-                roles[role] = {
-                    "provider": provider,
-                    "ok": st.ok,
-                    "reason": st.reason,
-                    "weekly_min": w_min,
-                    "five_hour_min": h_min,
-                    "readings": [
-                        {"window": r.window, "remaining": r.remaining, "reset_at": _iso(r.reset_at)}
-                        for r in st.readings
-                    ],
-                }
-            except Exception as exc:  # noqa: BLE001 - isolate probe failures per role
-                roles[role] = {"provider": provider, "ok": False, "error": type(exc).__name__}
-        return {"mode": "single_account", "roles": roles}
+    settings_fn = getattr(ctx, "settings_fn", None)
+    if not callable(settings_fn):
+        def settings_fn():
+            return _settings_for(ctx)
+    cache = getattr(ctx, "routing_cache", None) or RoutingSnapshotCache(ctx.engine, ctx.redis_state)
+    pool = AccountPool(
+        engine=ctx.engine,
+        settings_fn=settings_fn,
+        redis_state=ctx.redis_state,
+        keyring=build_keyring(ctx),
+        sandboxes_dir=Path(getattr(ctx, "sandboxes_dir", None) or accounts_dir()),
+        routing_cache=cache,
+    )
 
     now = utcnow()
+    snap = cache.get()
     with session_scope(ctx.engine) as s:
         recs = [row_to_record(r) for r in s.scalars(select(Account).order_by(Account.priority, Account.name))]
+
     accounts_out: list[dict[str, Any]] = []
     for a in recs:
+        prov_snap = snap.providers.get(a.provider_id)
+        prov_kind = prov_snap.kind if prov_snap is not None else "metered_api"
         active = pool.leases.active_count(a.id, now.timestamp())
         d_tok, w_tok, _ = pool.leases.get_usage(a.id, now)
-        try:
-            readings = pool.get_quota_readings(a, force=False) if a.status == "active" else []
-        except Exception:  # noqa: BLE001
-            readings = []
+        day_cost, week_cost = pool.hydrate_cost_usd(a.id, now)
+        readings = []
+        if prov_kind != "metered_api" and a.status == "active" and pool.keyring is not None:
+            try:
+                readings = pool.get_quota_readings(a, force=False, provider_snap=prov_snap) or []
+            except Exception:  # noqa: BLE001
+                readings = []
+        elif prov_kind != "metered_api" and a.status in ("active", "cooldown"):
+            readings = pool.get_cached_or_snapshot_readings(a.id) or []
         accounts_out.append(
             {
                 "name": a.name,
-                "provider": a.provider,
+                "provider_id": a.provider_id,
+                "provider_kind": prov_kind,
+                "auth_method": a.auth_method,
                 "status": a.status,
-                "roles": list(a.roles),
                 "active_leases": active,
                 "max_concurrent": a.max_concurrent,
                 "day_tokens": d_tok,
                 "daily_token_limit": a.daily_token_limit,
                 "week_tokens": w_tok,
                 "weekly_token_limit": a.weekly_token_limit,
+                "day_cost_usd": day_cost,
+                "week_cost_usd": week_cost,
+                "daily_budget_usd": a.daily_budget_usd,
+                "weekly_budget_usd": a.weekly_budget_usd,
                 "readings": [
                     {"window": r.window, "remaining": r.remaining, "reset_at": _iso(r.reset_at)}
-                    for r in (readings or [])
+                    for r in readings
                 ],
             }
         )
-    slots = {
-        "triage": pool.available_slots("triage", settings.resolve_chain("triage")),
-        "prover": pool.available_slots("prover", settings.resolve_chain("prover")),
-        "reviewer": pool.available_slots("reviewer", settings.resolve_chain("reviewer")),
-        "sync": pool.available_slots("sync"),
-        "submit": pool.available_slots("submit"),
-    }
+
+    slots: dict[str, int] = {}
+    for role in ("triage", "prover", "reviewer", "rework"):
+        try:
+            slots[role] = int(pool.available_slots(role))  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001
+            slots[role] = 0
     return {"mode": "managed", "accounts": accounts_out, "slots": slots}
 
 
@@ -301,7 +308,7 @@ def handle_problems_get(ctx: Any, body: ProblemGetBody, _actor: str) -> dict[str
             "foreign_open_prs": list(p.foreign_open_prs or []),
             "effective_rework_limit": effective_limit(settings, p),
             "tasks": [
-                _row(t, ("id", "state", "outcome", "round", "prover_model", "submit_approved", "rework_of_submission_id", "pause_reason", "created_at", "finished_at"))
+                _row(t, ("id", "state", "outcome", "round", "last_prover_model", "pinned_profile_name", "submit_approved", "rework_of_submission_id", "pause_reason", "created_at", "finished_at"))
                 for t in tasks
             ],
             "submissions": [
@@ -335,11 +342,15 @@ def handle_tasks_list(ctx: Any, body: TasksListBody, _actor: str) -> dict[str, A
                         "state",
                         "outcome",
                         "round",
-                        "prover_agent_profile",
-                        "prover_coding_agent",
-                        "prover_provider",
-                        "prover_model",
-                        "prover_thinking_effort",
+                        "affinity_account_id",
+                        "affinity_provider_id",
+                        "affinity_coding_agent",
+                        "affinity_session_id",
+                        "pinned_profile_name",
+                        "pinned_account_id",
+                        "last_prover_provider_id",
+                        "last_prover_coding_agent",
+                        "last_prover_model",
                         "submit_approved",
                         "rework_of_submission_id",
                         "pause_reason",
@@ -379,11 +390,15 @@ def handle_tasks_get(ctx: Any, body: TaskGetBody, _actor: str) -> dict[str, Any]
                     "resume_stage",
                     "outcome",
                     "round",
-                    "prover_agent_profile",
-                    "prover_coding_agent",
-                    "prover_provider",
-                    "prover_model",
-                    "prover_thinking_effort",
+                    "affinity_account_id",
+                    "affinity_provider_id",
+                    "affinity_coding_agent",
+                    "affinity_session_id",
+                    "pinned_profile_name",
+                    "pinned_account_id",
+                    "last_prover_provider_id",
+                    "last_prover_coding_agent",
+                    "last_prover_model",
                     "crash_count",
                     "pause_reason",
                     "resume_after",

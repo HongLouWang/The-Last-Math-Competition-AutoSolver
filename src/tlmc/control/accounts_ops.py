@@ -1,4 +1,4 @@
-"""Non-secret multi-account governance and onboarding handlers for the Redis control channel."""
+"""Non-secret inference multi-account governance and onboarding handlers for the Redis control channel."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
+from tlmc.accounts.adapters import resolve_adapter
 from tlmc.accounts.connection_test import probe_api_connection
 from tlmc.accounts.crypto import MasterKeyRing, ensure_master_key
 from tlmc.accounts.login_sessions import (
@@ -22,17 +23,13 @@ from tlmc.accounts.login_sessions import (
     TooManyLoginSessionsError,
 )
 from tlmc.accounts.models import (
-    ALL_PROVIDERS,
     AccountRecord,
-    AccountRole,
+    AuthMethod,
     AuthRevokedError,
     BundleAccountEntry,
-    ProviderId,
 )
 from tlmc.accounts.onboarding import (
     build_direct_credentials,
-    default_concurrency_for,
-    default_roles_for,
     discover_ambient_entries,
     extract_sandbox_login_credentials,
     upsert_account_entry,
@@ -41,28 +38,34 @@ from tlmc.accounts.pool import AccountPool, row_to_record
 from tlmc.accounts.sandbox import SandboxManager
 from tlmc.config import load_secrets, load_settings, secrets_path
 from tlmc.control.registry import ControlError, register
-from tlmc.db.models import Account, AgentRun, Event, QuotaSnapshot, Round, Submission, Task
+from tlmc.db.models import (
+    Account,
+    AgentRun,
+    Event,
+    ProfileAccount,
+    Provider,
+    QuotaSnapshot,
+    Round,
+    Task,
+)
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope, utcnow
+from tlmc.github_pool import GitHubAccountPool
 from tlmc.paths import accounts_dir
 from tlmc.quota.base import QuotaReading
-from tlmc.wiring import build_account_pool
+from tlmc.routing.cache import ProviderSnapshot, RoutingSnapshotCache
+from tlmc.wiring import build_keyring
 
 _SAFE_META_KEYS: tuple[str, ...] = (
-    "github_id",
-    "fork_repo",
-    "auth_mode",
+    "has_monitor_api_key",
     "has_zai_api_key",
-    "base_url",
     "region",
-    "wire_api",
-    "models",
-    "pricing",
-    "daily_budget_usd",
-    "weekly_budget_usd",
+    "base_url_override",
+    "ambient_home",
 )
 _ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _RESERVED_ACCOUNT_NAMES = frozenset({"import-ambient", "refresh-all", "login", "test-connection"})
+_LOGIN_SUPPORTED_PROVIDERS = frozenset({"agy", "claude_sub", "codex_sub", "zai_sub", "minimax_sub"})
 _LOGIN_MGR_LOCK = threading.Lock()
 
 
@@ -75,8 +78,7 @@ class EmptyAccountsBody(_StrictBody):
 
 
 class AccountsListBody(_StrictBody):
-    provider: str | None = None
-    role: str | None = None
+    provider_id: str | None = None
     status: str | None = None
 
 
@@ -94,41 +96,50 @@ class AccountDisableBody(_StrictBody):
     reason: str = Field("manual disable", max_length=500)
 
 
-class PricingBody(_StrictBody):
-    input_per_1m_usd: float | None = Field(None, ge=0.0)
-    output_per_1m_usd: float | None = Field(None, ge=0.0)
-    cache_hit_per_1m_usd: float | None = Field(None, ge=0.0)
-    cache_miss_per_1m_usd: float | None = Field(None, ge=0.0)
-
-    def to_clean_dict(self) -> dict[str, float]:
-        out: dict[str, float] = {}
-        for k in ("input_per_1m_usd", "output_per_1m_usd", "cache_hit_per_1m_usd", "cache_miss_per_1m_usd"):
-            v = getattr(self, k)
-            if v is not None:
-                out[k] = float(v)
-        # All-zero pricing means unmetered / no budget limit.
-        if not any(val > 0 for val in out.values()):
-            return {}
-        return out
-
-
-class AccountSetLimitsBody(_StrictBody):
+class AccountCreateBody(_StrictBody):
     name: str = Field(..., min_length=1, max_length=64)
-    roles: list[AccountRole] | None = None
-    priority: int | None = Field(None, ge=0)
-    max_concurrent: int | None = Field(None, ge=0)
+    provider_id: str = Field(..., min_length=1, max_length=64)
+    auth_method: AuthMethod | None = None
+    api_key: str | None = Field(None, max_length=4096)
+    coding_plan_key: str | None = Field(None, max_length=4096)
+    monitor_api_key: str | None = Field(None, max_length=4096)
+    oauth_token: str | None = Field(None, max_length=4096)
+    region: Literal["cn", "global"] | None = None
+    priority: int = Field(100, ge=0)
+    max_concurrent: int = Field(2, ge=1)
     weekly_min: float | None = Field(None, ge=0.0, le=1.0)
     five_hour_min: float | None = Field(None, ge=0.0, le=1.0)
     daily_token_limit: int | None = Field(None, ge=0)
     weekly_token_limit: int | None = Field(None, ge=0)
-    daily_request_limit: int | None = Field(None, ge=0)
-    models: list[str] | None = None
-    base_url: str | None = Field(None, max_length=512)
-    region: Literal["cn", "global"] | None = None
-    wire_api: Literal["chat_completions", "responses"] | None = None
-    pricing: PricingBody | None = None
     daily_budget_usd: float | None = Field(None, ge=0.0)
     weekly_budget_usd: float | None = Field(None, ge=0.0)
+    daily_request_limit: int | None = Field(None, ge=0)
+    overwrite: bool = False
+
+
+class AccountUpdateBody(_StrictBody):
+    name: str = Field(..., min_length=1, max_length=64)
+    priority: int | None = Field(None, ge=0)
+    max_concurrent: int | None = Field(None, ge=1)
+    weekly_min: float | None = Field(None, ge=0.0, le=1.0)
+    five_hour_min: float | None = Field(None, ge=0.0, le=1.0)
+    daily_token_limit: int | None = Field(None, ge=0)
+    weekly_token_limit: int | None = Field(None, ge=0)
+    daily_budget_usd: float | None = Field(None, ge=0.0)
+    weekly_budget_usd: float | None = Field(None, ge=0.0)
+    daily_request_limit: int | None = Field(None, ge=0)
+    region: Literal["cn", "global"] | None = None
+    api_key: str | None = Field(None, max_length=4096)
+    coding_plan_key: str | None = Field(None, max_length=4096)
+    monitor_api_key: str | None = Field(None, max_length=4096)
+
+
+class AccountTestConnectionBody(_StrictBody):
+    name: str | None = Field(None, min_length=1, max_length=64)
+    provider_id: str | None = Field(None, min_length=1, max_length=64)
+    api_key: str | None = Field(None, min_length=1, max_length=4096)
+    coding_plan_key: str | None = Field(None, min_length=1, max_length=4096)
+    region: Literal["cn", "global"] | None = None
 
 
 class AccountRemoveBody(_StrictBody):
@@ -142,55 +153,18 @@ class AccountsImportAmbientBody(_StrictBody):
     overwrite: bool = True
 
 
-class AccountCreateBody(_StrictBody):
-    name: str = Field(..., min_length=1, max_length=64)
-    provider: ProviderId
-    roles: list[AccountRole] | None = None
-    priority: int = Field(100, ge=0)
-    max_concurrent: int | None = Field(None, ge=1)
-    weekly_min: float | None = Field(None, ge=0.0, le=1.0)
-    five_hour_min: float | None = Field(None, ge=0.0, le=1.0)
-    daily_token_limit: int | None = Field(None, ge=0)
-    weekly_token_limit: int | None = Field(None, ge=0)
-    daily_request_limit: int | None = Field(None, ge=0)
-    overwrite: bool = False
-    api_key: str | None = Field(None, max_length=4096)
-    oauth_token: str | None = Field(None, max_length=4096)
-    api_key_env: str | None = Field(None, max_length=64)
-    github_id: str | None = Field(None, max_length=128)
-    fork_repo: str | None = Field(None, max_length=200)
-    base_url: str | None = Field(None, max_length=512)
-    region: Literal["cn", "global"] | None = None
-    wire_api: Literal["chat_completions", "responses"] | None = None
-    models: list[str] | None = None
-    pricing: PricingBody | None = None
-    daily_budget_usd: float | None = Field(None, ge=0.0)
-    weekly_budget_usd: float | None = Field(None, ge=0.0)
-
-
-class AccountTestConnectionBody(_StrictBody):
-    name: str | None = Field(None, min_length=1, max_length=64)
-    provider: ProviderId | None = None
-    api_key: str | None = Field(None, min_length=1, max_length=4096)
-    base_url: str | None = Field(None, max_length=512)
-    region: Literal["cn", "global"] | None = None
-    wire_api: Literal["chat_completions", "responses"] | None = None
-    models: list[str] | None = None
-
-
 class AccountLoginStartBody(_StrictBody):
     name: str = Field(..., min_length=1, max_length=64)
-    provider: ProviderId
-    roles: list[AccountRole] | None = None
+    provider_id: str = Field(..., min_length=1, max_length=64)
     priority: int = Field(100, ge=0)
-    max_concurrent: int | None = Field(None, ge=1)
+    max_concurrent: int = Field(2, ge=1)
     weekly_min: float | None = Field(None, ge=0.0, le=1.0)
     five_hour_min: float | None = Field(None, ge=0.0, le=1.0)
     daily_token_limit: int | None = Field(None, ge=0)
     weekly_token_limit: int | None = Field(None, ge=0)
     daily_request_limit: int | None = Field(None, ge=0)
     overwrite: bool = True
-    zai_api_key: str | None = Field(None, max_length=4096)
+    monitor_api_key: str | None = Field(None, max_length=4096)
     region: Literal["cn", "global"] | None = None
     target: str | None = Field(None, max_length=64)
 
@@ -223,33 +197,40 @@ def _validate_account_name(name: str) -> None:
         raise ControlError(422, "invalid_body", f"invalid account name: {name!r}")
 
 
-def _settings_for(ctx: Any):
+def _settings_fn(ctx: Any):
     fn = getattr(ctx, "settings_fn", None)
     if callable(fn):
-        return fn()
-    try:
-        return load_settings()
-    except FileNotFoundError:
-        return ctx.settings
+        return fn
+    settings = getattr(ctx, "settings", None)
+    if settings is not None:
+        return lambda: settings
+    return load_settings
+
+
+def _routing_cache(ctx: Any) -> RoutingSnapshotCache:
+    cache = getattr(ctx, "routing_cache", None)
+    if cache is not None:
+        return cache
+    return RoutingSnapshotCache(ctx.engine, getattr(ctx, "redis_state", None))
+
+
+def _sandboxes_dir(ctx: Any) -> Path:
+    return Path(getattr(ctx, "sandboxes_dir", None) or accounts_dir())
 
 
 def _pool_for(ctx: Any) -> AccountPool:
-    if not hasattr(ctx, "secrets"):
-        ctx = type("_CtxProxy", (), {
-            "engine": ctx.engine,
-            "settings": ctx.settings,
-            "redis_state": ctx.redis_state,
-            "secrets": None,
-            "settings_fn": getattr(ctx, "settings_fn", None),
-        })()
-    pool = build_account_pool(ctx)
-    if getattr(ctx, "settings_fn", None) is not None and pool._settings_fn is load_settings:
-        pool._settings_fn = ctx.settings_fn
-    return pool
+    return AccountPool(
+        engine=ctx.engine,
+        settings_fn=_settings_fn(ctx),
+        redis_state=ctx.redis_state,
+        keyring=build_keyring(ctx),
+        sandboxes_dir=_sandboxes_dir(ctx),
+        routing_cache=_routing_cache(ctx),
+    )
 
 
 def _ensure_pool_with_keyring(ctx: Any) -> AccountPool:
-    sk_path = getattr(ctx, "secrets_path", None) or secrets_path()
+    sk_path = Path(getattr(ctx, "secrets_path", None) or secrets_path())
     key_spec = ensure_master_key(sk_path)
     if getattr(ctx, "secrets", None) is not None:
         try:
@@ -260,7 +241,7 @@ def _ensure_pool_with_keyring(ctx: Any) -> AccountPool:
     if pool.keyring is None:
         ring = MasterKeyRing.from_sources(None, key_spec, None)
         pool.keyring = ring
-        pool.sandboxes = SandboxManager(accounts_dir(), ring, pool.leases)
+        pool.sandboxes = SandboxManager(_sandboxes_dir(ctx), ring, pool.leases)
     return pool
 
 
@@ -268,7 +249,7 @@ def _login_manager_for(ctx: Any) -> LoginSessionManager:
     with _LOGIN_MGR_LOCK:
         mgr = getattr(ctx, "login_sessions", None)
         if mgr is None:
-            mgr = LoginSessionManager(accounts_dir() / ".staging")
+            mgr = LoginSessionManager(_sandboxes_dir(ctx) / ".staging")
             try:
                 ctx.login_sessions = mgr
             except Exception:  # noqa: BLE001
@@ -293,6 +274,7 @@ def _serialize_account(
     pool: AccountPool,
     now: datetime,
     *,
+    provider_snap: ProviderSnapshot | None = None,
     readings: list[QuotaReading] | None = None,
 ) -> dict[str, Any]:
     active = pool.leases.active_count(a.id, now.timestamp())
@@ -302,63 +284,75 @@ def _serialize_account(
         hydrate_fn=lambda aid=a.id: pool._hydrate_usage(aid, now),
     )
     rec = row_to_record(a) if isinstance(a, Account) else a
-    compat = pool.compatible_agents_for(rec)
-    is_api_key = rec.is_api_key_account()
-    day_cost_usd, week_cost_usd = pool.hydrate_cost_usd(rec, now) if is_api_key else (0.0, 0.0)
+    if provider_snap is None:
+        provider_snap = pool.routing_cache.get().providers.get(rec.provider_id)
+    provider_kind = provider_snap.kind if provider_snap is not None else "metered_api"
+    compat = pool.compatible_agents_for(rec, provider_snap=provider_snap)
+    day_cost_usd, week_cost_usd = pool.hydrate_cost_usd(rec.id, now)
     return {
-        "id": str(a.id),
-        "name": a.name,
-        "provider": rec.provider,
-        "is_api_key": is_api_key,
+        "id": str(rec.id),
+        "name": rec.name,
+        "provider_id": rec.provider_id,
+        "provider_kind": provider_kind,
+        "auth_method": rec.auth_method,
+        "region": rec.region,
         "compatible_agents": compat,
-        "subject": a.subject,
-        "roles": list(a.roles or []),
-        "priority": a.priority,
-        "status": a.status,
-        "status_reason": a.status_reason,
-        "cooldown_until": _iso(a.cooldown_until),
-        "consecutive_rate_limits": a.consecutive_rate_limits,
-        "max_concurrent": a.max_concurrent,
+        "subject": rec.subject,
+        "priority": rec.priority,
+        "status": rec.status,
+        "status_reason": rec.status_reason,
+        "cooldown_until": _iso(rec.cooldown_until),
+        "consecutive_rate_limits": rec.consecutive_rate_limits,
+        "max_concurrent": rec.max_concurrent,
         "active_leases": active,
-        "weekly_min": a.weekly_min,
-        "five_hour_min": a.five_hour_min,
-        "daily_token_limit": a.daily_token_limit,
-        "weekly_token_limit": a.weekly_token_limit,
-        "daily_request_limit": a.daily_request_limit,
-        "pricing": rec.pricing(),
-        "daily_budget_usd": rec.daily_budget_usd(),
-        "weekly_budget_usd": rec.weekly_budget_usd(),
+        "weekly_min": rec.weekly_min,
+        "five_hour_min": rec.five_hour_min,
+        "daily_token_limit": rec.daily_token_limit,
+        "weekly_token_limit": rec.weekly_token_limit,
+        "daily_budget_usd": rec.daily_budget_usd,
+        "weekly_budget_usd": rec.weekly_budget_usd,
+        "daily_request_limit": rec.daily_request_limit,
         "day_cost_usd": day_cost_usd,
         "week_cost_usd": week_cost_usd,
         "day_tokens": d_tok,
         "week_tokens": w_tok,
         "day_requests": d_req,
-        "token_expires_at": _iso(a.token_expires_at),
-        "last_refreshed_at": _iso(a.last_refreshed_at),
-        "last_quota_at": _iso(a.last_quota_at),
-        "last_used_at": _iso(a.last_used_at),
-        "created_at": _iso(a.created_at),
-        "metadata": _safe_metadata(a.metadata_json),
-        "readings": [] if is_api_key else _serialize_readings(readings),
+        "token_expires_at": _iso(rec.token_expires_at),
+        "last_refreshed_at": _iso(rec.last_refreshed_at),
+        "last_quota_at": _iso(rec.last_quota_at),
+        "last_used_at": _iso(rec.last_used_at),
+        "created_at": _iso(rec.created_at),
+        "metadata": _safe_metadata(rec.metadata_json),
+        "readings": [] if provider_kind == "metered_api" else _serialize_readings(readings),
     }
 
 
-def _probe_readings_safe(pool: AccountPool, rec: AccountRecord) -> list[QuotaReading]:
+def _probe_readings_safe(
+    pool: AccountPool,
+    rec: AccountRecord,
+    provider_snap: ProviderSnapshot | None = None,
+) -> list[QuotaReading]:
     if pool.keyring is None or rec.status != "active":
         return []
     try:
-        return pool.get_quota_readings(rec, force=False) or []
+        return pool.get_quota_readings(rec, force=False, provider_snap=provider_snap) or []
     except Exception:  # noqa: BLE001 - isolate probe failures per account
         return []
 
 
-def _resolve_read_readings(pool: AccountPool, rec: AccountRecord) -> list[QuotaReading]:
+def _resolve_read_readings(
+    pool: AccountPool,
+    rec: AccountRecord,
+    provider_snap: ProviderSnapshot | None = None,
+) -> list[QuotaReading]:
+    if provider_snap is not None and provider_snap.kind == "metered_api":
+        return []
     if rec.status in ("active", "cooldown"):
         cached = pool.get_cached_or_snapshot_readings(rec.id)
         if cached is not None:
             return cached
     if rec.status == "active" and pool.keyring is not None:
-        return _probe_readings_safe(pool, rec)
+        return _probe_readings_safe(pool, rec, provider_snap=provider_snap)
     return []
 
 
@@ -366,23 +360,20 @@ def _resolve_read_readings(pool: AccountPool, rec: AccountRecord) -> list[QuotaR
 def handle_accounts_list(ctx: Any, body: AccountsListBody, _actor: str) -> dict[str, Any]:
     pool = _pool_for(ctx)
     now = utcnow()
+    snap = pool.routing_cache.get()
     with session_scope(ctx.engine) as s:
-        rows = list(s.scalars(select(Account).order_by(Account.priority, Account.name)))
-        if not rows:
-            return {"mode": "single_account", "accounts": []}
-
-        filtered = [
-            row_to_record(a)
-            for a in rows
-            if (not body.provider or a.provider == body.provider)
-            and (not body.role or body.role in (a.roles or []))
-            and (not body.status or a.status == body.status)
-        ]
+        stmt = select(Account).order_by(Account.priority, Account.name)
+        if body.provider_id:
+            stmt = stmt.where(Account.provider_id == body.provider_id)
+        if body.status:
+            stmt = stmt.where(Account.status == body.status)
+        recs = [row_to_record(a) for a in s.scalars(stmt)]
 
     items: list[dict[str, Any]] = []
-    for rec in filtered:
-        readings = _resolve_read_readings(pool, rec)
-        items.append(_serialize_account(rec, pool, now, readings=readings))
+    for rec in recs:
+        prov_snap = snap.providers.get(rec.provider_id)
+        readings = _resolve_read_readings(pool, rec, provider_snap=prov_snap)
+        items.append(_serialize_account(rec, pool, now, provider_snap=prov_snap, readings=readings))
     return {"mode": "managed", "accounts": items}
 
 
@@ -390,6 +381,7 @@ def handle_accounts_list(ctx: Any, body: AccountsListBody, _actor: str) -> dict[
 def handle_accounts_get(ctx: Any, body: AccountGetBody, _actor: str) -> dict[str, Any]:
     pool = _pool_for(ctx)
     now = utcnow()
+    snap = pool.routing_cache.get()
     with session_scope(ctx.engine) as s:
         a = s.scalar(select(Account).where(Account.name == body.name))
         if a is None:
@@ -406,7 +398,7 @@ def handle_accounts_get(ctx: Any, body: AccountGetBody, _actor: str) -> dict[str
         )
         pinned_task_ids = list(
             s.scalars(
-                select(Task.id).where(Task.prover_account_id == a.id, Task.finished_at.is_(None))
+                select(Task.id).where(Task.pinned_account_id == a.id, Task.finished_at.is_(None))
             )
         )
         pinned_set = set(pinned_task_ids)
@@ -437,8 +429,9 @@ def handle_accounts_get(ctx: Any, body: AccountGetBody, _actor: str) -> dict[str
             for sn in snaps
         ]
 
-    readings = _resolve_read_readings(pool, rec)
-    acct_out = _serialize_account(rec, pool, now, readings=readings)
+    prov_snap = snap.providers.get(rec.provider_id)
+    readings = _resolve_read_readings(pool, rec, provider_snap=prov_snap)
+    acct_out = _serialize_account(rec, pool, now, provider_snap=prov_snap, readings=readings)
 
     return {
         "account": acct_out,
@@ -462,8 +455,9 @@ def handle_accounts_enable(ctx: Any, body: AccountNameBody, actor: str) -> dict[
         a.consecutive_rate_limits = 0
         add_event(s, "ctl_accounts_enable", {"actor": actor, "account": a.name})
         s.flush()
-        acct_out = _serialize_account(a, pool, now)
-    return {"account": acct_out}
+        rec = row_to_record(a)
+    _routing_cache(ctx).bump()
+    return {"account": _serialize_account(rec, pool, now)}
 
 
 @register("accounts.disable", "write", AccountDisableBody)
@@ -478,24 +472,28 @@ def handle_accounts_disable(ctx: Any, body: AccountDisableBody, actor: str) -> d
         a.status_reason = body.reason
         add_event(s, "ctl_accounts_disable", {"actor": actor, "account": a.name, "reason": body.reason})
         s.flush()
-        acct_out = _serialize_account(a, pool, now)
-    return {"account": acct_out}
+        rec = row_to_record(a)
+    _routing_cache(ctx).bump()
+    return {"account": _serialize_account(rec, pool, now)}
 
 
-def _refresh_one_record(pool: AccountPool, rec: AccountRecord, now: datetime) -> tuple[bool, list[QuotaReading]]:
-    adapter = pool.adapters.get(rec.provider)
-    if adapter is None:
-        raise ControlError(400, "unsupported_provider", f"unsupported provider {rec.provider}")
+def _refresh_one_record(
+    pool: AccountPool,
+    rec: AccountRecord,
+    provider_snap: ProviderSnapshot,
+    now: datetime,
+) -> tuple[bool, list[QuotaReading]]:
+    adapter = resolve_adapter(provider_snap)
     assert pool.keyring is not None
 
     home = None
-    if rec.provider != "github" and pool.sandboxes is not None:
+    if rec.auth_method == "cli_oauth" and pool.sandboxes is not None:
         home, creds, promoted = pool.sandboxes.prepare(rec, adapter)
         if promoted is not None:
-            rec = pool._persist_rotated_creds(rec.id, rec.provider, promoted)
+            rec = pool._persist_rotated_creds(rec.id, provider_snap, promoted)
             creds = promoted
     else:
-        creds = pool.keyring.decrypt_json(rec.id, rec.provider, rec.encrypted_credentials)
+        creds = pool.keyring.decrypt_json(rec.id, rec.provider_id, rec.encrypted_credentials)
 
     try:
         out = adapter.refresh_if_needed(rec, home, creds, now=now, force=True)
@@ -504,7 +502,7 @@ def _refresh_one_record(pool: AccountPool, rec: AccountRecord, now: datetime) ->
         raise ControlError(409, "auth_revoked", str(exc)) from exc
 
     if out.refreshed:
-        rec = pool._persist_rotated_creds(rec.id, rec.provider, out.credentials)
+        rec = pool._persist_rotated_creds(rec.id, provider_snap, out.credentials)
 
     with session_scope(pool.engine) as s:
         row = s.get(Account, rec.id)
@@ -515,7 +513,7 @@ def _refresh_one_record(pool: AccountPool, rec: AccountRecord, now: datetime) ->
             if out.subject and not row.subject:
                 row.subject = out.subject
 
-    readings = pool.get_quota_readings(rec, force=True) or []
+    readings = pool.get_quota_readings(rec, force=True, provider_snap=provider_snap) or []
     return bool(out.refreshed), readings
 
 
@@ -526,19 +524,26 @@ def handle_accounts_refresh(ctx: Any, body: AccountNameBody, actor: str) -> dict
         raise ControlError(409, "no_keyring", "account master keyring is not configured")
 
     now = utcnow()
+    snap = pool.routing_cache.get()
     with session_scope(ctx.engine) as s:
         a = s.scalar(select(Account).where(Account.name == body.name))
         if a is None:
             raise ControlError(404, "not_found", f"account {body.name} not found")
         rec = row_to_record(a)
 
-    refreshed, readings = _refresh_one_record(pool, rec, now)
+    prov_snap = snap.providers.get(rec.provider_id)
+    if prov_snap is None:
+        raise ControlError(400, "unsupported_provider", f"unknown provider {rec.provider_id!r}")
+
+    refreshed, readings = _refresh_one_record(pool, rec, prov_snap, now)
+    if refreshed:
+        _routing_cache(ctx).bump()
     with session_scope(ctx.engine) as s:
         add_event(s, "ctl_accounts_refresh", {"actor": actor, "account": rec.name, "refreshed": refreshed})
         row = s.get(Account, rec.id)
         if row is None:
             raise ControlError(404, "not_found", f"account {body.name} not found")
-        acct_out = _serialize_account(row, pool, now, readings=readings)
+        acct_out = _serialize_account(row, pool, now, provider_snap=prov_snap, readings=readings)
 
     return {
         "account": acct_out,
@@ -554,6 +559,7 @@ def handle_accounts_refresh_all(ctx: Any, _body: EmptyAccountsBody, actor: str) 
         raise ControlError(409, "no_keyring", "account master keyring is not configured")
 
     now = utcnow()
+    snap = pool.routing_cache.get()
     with session_scope(ctx.engine) as s:
         recs = [row_to_record(r) for r in s.scalars(select(Account).order_by(Account.priority, Account.name))]
 
@@ -564,8 +570,12 @@ def handle_accounts_refresh_all(ctx: Any, _body: EmptyAccountsBody, actor: str) 
     for rec in recs:
         if rec.status == "disabled":
             continue
+        prov_snap = snap.providers.get(rec.provider_id)
+        if prov_snap is None:
+            errors.append({"name": rec.name, "error": f"unknown provider {rec.provider_id!r}"})
+            continue
         try:
-            was_refreshed, readings = _refresh_one_record(pool, rec, now)
+            was_refreshed, readings = _refresh_one_record(pool, rec, prov_snap, now)
             if was_refreshed:
                 refreshed_cnt += 1
             readings_by_id[rec.id] = readings
@@ -573,6 +583,9 @@ def handle_accounts_refresh_all(ctx: Any, _body: EmptyAccountsBody, actor: str) 
             errors.append({"name": rec.name, "error": exc.detail})
         except Exception as exc:  # noqa: BLE001 - isolate per-account refresh failure
             errors.append({"name": rec.name, "error": str(exc) or type(exc).__name__})
+
+    if refreshed_cnt > 0:
+        _routing_cache(ctx).bump()
 
     with session_scope(ctx.engine) as s:
         add_event(
@@ -587,7 +600,11 @@ def handle_accounts_refresh_all(ctx: Any, _body: EmptyAccountsBody, actor: str) 
             rec,
             pool,
             now,
-            readings=readings_by_id.get(rec.id, _resolve_read_readings(pool, rec)),
+            provider_snap=snap.providers.get(rec.provider_id),
+            readings=readings_by_id.get(
+                rec.id,
+                _resolve_read_readings(pool, rec, provider_snap=snap.providers.get(rec.provider_id)),
+            ),
         )
         for rec in updated_recs
     ]
@@ -600,24 +617,23 @@ def handle_accounts_refresh_all(ctx: Any, _body: EmptyAccountsBody, actor: str) 
 
 @register("accounts.import_ambient", "write", AccountsImportAmbientBody)
 def handle_accounts_import_ambient(ctx: Any, body: AccountsImportAmbientBody, actor: str) -> dict[str, Any]:
-    settings = _settings_for(ctx)
     pool = _ensure_pool_with_keyring(ctx)
     assert pool.keyring is not None
+    cache = _routing_cache(ctx)
 
     home_dir = Path(getattr(ctx, "ambient_home", None) or Path.home())
     sk_path = Path(getattr(ctx, "secrets_path", None) or secrets_path())
-    entries = discover_ambient_entries(
+    inference_entries, github_entries = discover_ambient_entries(
         home_dir,
         sk_path,
-        settings.github_id,
-        settings.fork_repo,
         prefix=body.prefix,
     )
 
     z_db = home_dir / ".zcode" / "cli" / "db" / "db.sqlite"
     imported: list[dict[str, Any]] = []
     now = utcnow()
-    for entry in entries:
+    snap = cache.get()
+    for entry in inference_entries:
         if not body.overwrite:
             with session_scope(ctx.engine) as s:
                 if s.scalar(select(Account.id).where(Account.name == entry.name)) is not None:
@@ -626,17 +642,51 @@ def handle_accounts_import_ambient(ctx: Any, body: AccountsImportAmbientBody, ac
             ctx.engine,
             ctx.redis_state,
             pool.keyring,
-            pool.adapters,
-            accounts_dir(),
+            _sandboxes_dir(ctx),
             entry,
             overwrite=body.overwrite,
-            ambient_zcode_db=z_db if entry.provider == "zai" else None,
+            ambient_zcode_db=z_db if entry.provider_id == "zai_sub" else None,
+            routing_cache=cache,
         )
-        readings = _probe_readings_safe(pool, rec)
-        imported.append(_serialize_account(rec, pool, now, readings=readings))
+        prov_snap = snap.providers.get(rec.provider_id)
+        readings = _probe_readings_safe(pool, rec, provider_snap=prov_snap)
+        imported.append(_serialize_account(rec, pool, now, provider_snap=prov_snap, readings=readings))
+
+    gh_pool = GitHubAccountPool(
+        engine=ctx.engine,
+        redis_state=ctx.redis_state,
+        keyring=pool.keyring,
+        routing_cache=cache,
+    )
+    github_imported: list[dict[str, Any]] = []
+    for gh_entry in github_entries:
+        if not body.overwrite and gh_pool.get_account(gh_entry["name"]) is not None:
+            continue
+        gh_id = (gh_entry.get("github_id") or "").strip() or gh_entry["name"]
+        gh_rec = gh_pool.upsert_account(
+            name=gh_entry["name"],
+            github_id=gh_id,
+            fork_repo=gh_entry.get("fork_repo"),
+            token=gh_entry["token"],
+            can_sync=bool(gh_entry.get("can_sync", True)),
+            can_submit=bool(gh_entry.get("can_submit", False)),
+            priority=int(gh_entry.get("priority", 100)),
+            max_concurrent=int(gh_entry.get("max_concurrent", 8)),
+            overwrite=body.overwrite,
+        )
+        github_imported.append(
+            {
+                "id": str(gh_rec.id),
+                "name": gh_rec.name,
+                "github_id": gh_rec.github_id,
+                "fork_repo": gh_rec.fork_repo,
+                "can_sync": gh_rec.can_sync,
+                "can_submit": gh_rec.can_submit,
+                "status": gh_rec.status,
+            }
+        )
 
     with session_scope(ctx.engine) as s:
-        has_any = s.scalar(select(Account.id).limit(1)) is not None
         add_event(
             s,
             "ctl_accounts_import_ambient",
@@ -646,13 +696,17 @@ def handle_accounts_import_ambient(ctx: Any, body: AccountsImportAmbientBody, ac
                 "overwrite": body.overwrite,
                 "count": len(imported),
                 "accounts": [item["name"] for item in imported],
+                "github_count": len(github_imported),
+                "github_accounts": [item["name"] for item in github_imported],
             },
         )
 
     return {
-        "mode": "managed" if has_any else "single_account",
+        "mode": "managed",
         "imported": imported,
         "count": len(imported),
+        "github_imported": github_imported,
+        "github_count": len(github_imported),
     }
 
 
@@ -666,16 +720,18 @@ def _persist_account_from_entry(
     event_type: str,
 ) -> dict[str, Any]:
     assert pool.keyring is not None
+    cache = _routing_cache(ctx)
     rec = upsert_account_entry(
         ctx.engine,
         ctx.redis_state,
         pool.keyring,
-        pool.adapters,
-        accounts_dir(),
+        _sandboxes_dir(ctx),
         entry,
         overwrite=overwrite,
+        routing_cache=cache,
     )
-    readings = _probe_readings_safe(pool, rec)
+    prov_snap = cache.get().providers.get(rec.provider_id)
+    readings = _probe_readings_safe(pool, rec, provider_snap=prov_snap)
     now = utcnow()
     with session_scope(ctx.engine) as s:
         add_event(
@@ -684,19 +740,19 @@ def _persist_account_from_entry(
             {
                 "actor": actor,
                 "account": rec.name,
-                "provider": rec.provider,
-                "roles": list(rec.roles),
+                "provider_id": rec.provider_id,
+                "auth_method": rec.auth_method,
             },
         )
         row = s.get(Account, rec.id)
         target = row_to_record(row) if row is not None else rec
-    return _serialize_account(target, pool, now, readings=readings)
+    return _serialize_account(target, pool, now, provider_snap=prov_snap, readings=readings)
 
 
 @register("accounts.test_connection", "write", AccountTestConnectionBody)
 def handle_accounts_test_connection(ctx: Any, body: AccountTestConnectionBody, _actor: str) -> dict[str, Any]:
-    _TESTABLE_PROVIDERS = ("openai_compat", "anthropic_compat", "gemini_api", "zai", "minimax")
     fields_set = body.model_fields_set
+    provided_key = (body.coding_plan_key or body.api_key or "").strip()
 
     if body.name:
         with session_scope(ctx.engine) as s:
@@ -704,104 +760,107 @@ def handle_accounts_test_connection(ctx: Any, body: AccountTestConnectionBody, _
             if a is None:
                 raise ControlError(404, "not_found", f"account {body.name} not found")
             acct_id = a.id
-            acct_provider = a.provider
+            acct_provider_id = a.provider_id
             acct_enc = a.encrypted_credentials
-            meta = dict(a.metadata_json or {})
+            acct_region = a.region
+            prov = s.get(Provider, body.provider_id or acct_provider_id)
+        if prov is None:
+            raise ControlError(404, "not_found", f"provider {body.provider_id or acct_provider_id!r} not found")
+        provider_id = prov.id
+        protocol = prov.protocol
+        base_url = prov.base_url
+        custom_headers = dict(prov.custom_headers or {})
+        region = body.region if "region" in fields_set else acct_region
 
-        provider = body.provider or acct_provider
-        if provider not in _TESTABLE_PROVIDERS:
-            raise ControlError(422, "invalid_body", f"provider {provider!r} does not support API key connection testing")
-
-        api_key = (body.api_key or "").strip()
+        api_key = provided_key
         if not api_key:
             pool = _ensure_pool_with_keyring(ctx)
-            creds = pool.keyring.decrypt_json(acct_id, acct_provider, acct_enc)
-            api_key = str(creds.get("api_key") or creds.get("zai_api_key") or "").strip()
+            assert pool.keyring is not None
+            creds = pool.keyring.decrypt_json(acct_id, acct_provider_id, acct_enc)
+            api_key = str(creds.get("api_key") or creds.get("coding_plan_key") or creds.get("monitor_api_key") or "").strip()
             if not api_key:
                 raise ControlError(422, "invalid_body", f"account {body.name} does not have a stored API key")
-
-        base_url = body.base_url if "base_url" in fields_set else meta.get("base_url")
-        wire_api = body.wire_api if "wire_api" in fields_set else meta.get("wire_api")
-        region = body.region if "region" in fields_set else meta.get("region")
-        models = body.models if "models" in fields_set else meta.get("models")
     else:
-        if not body.provider:
-            raise ControlError(422, "invalid_body", "provider is required when name is not provided")
-        if not body.api_key:
-            raise ControlError(422, "invalid_body", "api_key is required when name is not provided")
-        provider = body.provider
-        if provider not in _TESTABLE_PROVIDERS:
-            raise ControlError(422, "invalid_body", f"provider {provider!r} does not support API key connection testing")
-        api_key = body.api_key
-        base_url = body.base_url
-        wire_api = body.wire_api
+        if not body.provider_id:
+            raise ControlError(422, "invalid_body", "provider_id is required when name is not provided")
+        if not provided_key:
+            raise ControlError(422, "invalid_body", "api_key or coding_plan_key is required when name is not provided")
+        with session_scope(ctx.engine) as s:
+            prov = s.get(Provider, body.provider_id)
+        if prov is None:
+            raise ControlError(404, "not_found", f"provider {body.provider_id!r} not found")
+        provider_id = prov.id
+        protocol = prov.protocol
+        base_url = prov.base_url
+        custom_headers = dict(prov.custom_headers or {})
         region = body.region
-        models = body.models
+        api_key = provided_key
+
+    if provider_id in ("agy", "claude_sub", "codex_sub"):
+        raise ControlError(422, "invalid_body", f"provider {provider_id!r} does not support API key connection testing")
+
+    probe_provider = "zai" if provider_id == "zai_sub" else ("minimax" if provider_id == "minimax_sub" else provider_id)
+    probe_protocol = None if provider_id in ("zai_sub", "minimax_sub") and protocol == "cli_native" else protocol
 
     return probe_api_connection(
-        provider,
+        probe_provider,
         api_key,
+        protocol=probe_protocol,
         base_url=base_url,
-        wire_api=wire_api,
+        custom_headers=custom_headers,
         region=region,
-        models=models,
     )
 
 
 @register("accounts.create", "write", AccountCreateBody)
 def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dict[str, Any]:
     _validate_account_name(body.name)
-    if body.provider not in ALL_PROVIDERS:
-        raise ControlError(422, "invalid_body", f"unsupported provider {body.provider!r}")
+    provider_id = body.provider_id.strip()
+    if provider_id == "github":
+        raise ControlError(422, "invalid_body", "GitHub accounts are managed via github.create, not accounts.create")
 
     with session_scope(ctx.engine) as s:
+        prov = s.get(Provider, provider_id)
+        if prov is None:
+            raise ControlError(404, "not_found", f"provider {provider_id!r} does not exist")
         exists = s.scalar(select(Account.id).where(Account.name == body.name)) is not None
     if exists and not body.overwrite:
         raise ControlError(409, "already_exists", f"account {body.name} already exists")
 
-    settings = _settings_for(ctx)
-    eff_gh_id = body.github_id or (settings.github_id if body.provider == "github" else None)
-    eff_fork = body.fork_repo if body.fork_repo is not None else (settings.fork_repo if body.provider == "github" else None)
-
+    raw_key = body.coding_plan_key if body.coding_plan_key is not None else body.api_key
     try:
-        creds, meta = build_direct_credentials(
-            body.provider,
-            api_key=body.api_key,
+        auth_method, creds, meta = build_direct_credentials(
+            provider_id,
+            auth_method=body.auth_method,
+            api_key=raw_key,
             oauth_token=body.oauth_token,
-            api_key_env=body.api_key_env,
-            github_id=eff_gh_id,
-            fork_repo=eff_fork,
-            base_url=body.base_url,
             region=body.region,
-            wire_api=body.wire_api,
-            models=body.models,
         )
     except ValueError as exc:
         raise ControlError(422, "invalid_body", str(exc)) from exc
 
-    if body.pricing is not None:
-        clean_pricing = body.pricing.to_clean_dict()
-        if clean_pricing:
-            meta["pricing"] = clean_pricing
-    if body.daily_budget_usd is not None and body.daily_budget_usd > 0:
-        meta["daily_budget_usd"] = float(body.daily_budget_usd)
-    if body.weekly_budget_usd is not None and body.weekly_budget_usd > 0:
-        meta["weekly_budget_usd"] = float(body.weekly_budget_usd)
+    if body.monitor_api_key and body.monitor_api_key.strip():
+        mkey = body.monitor_api_key.strip()
+        creds["monitor_api_key"] = mkey
+        creds["zai_api_key"] = mkey
+        meta["has_monitor_api_key"] = True
 
-    roles = list(body.roles) if body.roles is not None else default_roles_for(body.provider, has_fork=bool(eff_fork))
     pool = _ensure_pool_with_keyring(ctx)
     entry = BundleAccountEntry(
         name=body.name,
-        provider=body.provider,
+        provider_id=provider_id,
+        auth_method=auth_method,
+        region=body.region or meta.get("region"),
         subject=None,
-        roles=roles,
         priority=body.priority,
-        max_concurrent=body.max_concurrent or default_concurrency_for(body.provider),
+        max_concurrent=body.max_concurrent,
         weekly_min=body.weekly_min,
         five_hour_min=body.five_hour_min,
-        daily_token_limit=body.daily_token_limit,
-        weekly_token_limit=body.weekly_token_limit,
-        daily_request_limit=body.daily_request_limit,
+        daily_token_limit=body.daily_token_limit or None,
+        weekly_token_limit=body.weekly_token_limit or None,
+        daily_budget_usd=float(body.daily_budget_usd) if (body.daily_budget_usd is not None and body.daily_budget_usd > 0) else None,
+        weekly_budget_usd=float(body.weekly_budget_usd) if (body.weekly_budget_usd is not None and body.weekly_budget_usd > 0) else None,
+        daily_request_limit=body.daily_request_limit or None,
         metadata_json=meta,
         credentials=creds,
     )
@@ -816,39 +875,150 @@ def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dic
     return {"account": acct_out}
 
 
+@register("accounts.update", "write", AccountUpdateBody)
+def handle_accounts_update(ctx: Any, body: AccountUpdateBody, actor: str) -> dict[str, Any]:
+    pool = _pool_for(ctx)
+    now = utcnow()
+    fields_set = body.model_fields_set - {"name"}
+
+    if "priority" in fields_set and body.priority is None:
+        raise ControlError(422, "invalid_body", "priority cannot be null")
+    if "max_concurrent" in fields_set and body.max_concurrent is None:
+        raise ControlError(422, "invalid_body", "max_concurrent cannot be null")
+
+    key_rotation = bool(fields_set & {"api_key", "coding_plan_key", "monitor_api_key"})
+    if key_rotation:
+        pool = _ensure_pool_with_keyring(ctx)
+        assert pool.keyring is not None
+
+    with session_scope(ctx.engine) as s:
+        a = s.scalar(select(Account).where(Account.name == body.name).with_for_update())
+        if a is None:
+            raise ControlError(404, "not_found", f"account {body.name} not found")
+
+        if "priority" in fields_set and body.priority is not None:
+            a.priority = body.priority
+        if "max_concurrent" in fields_set and body.max_concurrent is not None:
+            a.max_concurrent = body.max_concurrent
+
+        for nullable_field in (
+            "weekly_min",
+            "five_hour_min",
+            "daily_token_limit",
+            "weekly_token_limit",
+            "daily_request_limit",
+            "daily_budget_usd",
+            "weekly_budget_usd",
+        ):
+            if nullable_field in fields_set:
+                val = getattr(body, nullable_field)
+                if nullable_field in (
+                    "daily_token_limit",
+                    "weekly_token_limit",
+                    "daily_request_limit",
+                    "daily_budget_usd",
+                    "weekly_budget_usd",
+                ) and (val is not None and val == 0):
+                    val = None
+                setattr(a, nullable_field, val)
+
+        meta = dict(a.metadata_json or {})
+        meta_changed = False
+        if "region" in fields_set:
+            a.region = body.region
+            if body.region:
+                meta["region"] = body.region
+            else:
+                meta.pop("region", None)
+            meta_changed = True
+
+        if key_rotation:
+            assert pool.keyring is not None
+            try:
+                creds = pool.keyring.decrypt_json(a.id, a.provider_id, a.encrypted_credentials)
+            except Exception:  # noqa: BLE001
+                creds = {}
+            new_key = (body.coding_plan_key if "coding_plan_key" in fields_set else body.api_key)
+            if new_key is not None and new_key.strip():
+                cleaned = new_key.strip()
+                creds["api_key"] = cleaned
+                if a.provider_id == "zai_sub":
+                    creds["monitor_api_key"] = cleaned
+                    meta["has_monitor_api_key"] = True
+                    meta_changed = True
+            if "monitor_api_key" in fields_set:
+                if body.monitor_api_key and body.monitor_api_key.strip():
+                    mkey = body.monitor_api_key.strip()
+                    creds["monitor_api_key"] = mkey
+                    creds["zai_api_key"] = mkey
+                    meta["has_monitor_api_key"] = True
+                else:
+                    creds.pop("monitor_api_key", None)
+                    creds.pop("zai_api_key", None)
+                    meta["has_monitor_api_key"] = False
+                meta_changed = True
+            if "region" in fields_set and body.region:
+                creds["region"] = body.region
+            env, sha = pool.keyring.encrypt_json(a.id, a.provider_id, creds)
+            a.encrypted_credentials = env
+            a.credentials_sha256 = sha
+            a.credentials_version = (a.credentials_version or 1) + 1
+
+        if meta_changed:
+            a.metadata_json = meta
+
+        add_event(
+            s,
+            "ctl_accounts_update",
+            {"actor": actor, "account": a.name, "fields": sorted(fields_set)},
+        )
+        s.flush()
+        rec = row_to_record(a)
+
+    _routing_cache(ctx).bump()
+    return {"account": _serialize_account(rec, pool, now)}
+
+
 @register("accounts.login.start", "write", AccountLoginStartBody)
 def handle_accounts_login_start(ctx: Any, body: AccountLoginStartBody, actor: str) -> dict[str, Any]:
     _validate_account_name(body.name)
-    if body.provider in ("github", "openai_compat", "anthropic_compat", "gemini_api"):
-        raise ControlError(422, "invalid_body", f"{body.provider} accounts must use direct creation (accounts.create)")
+    provider_id = body.provider_id.strip()
+    if provider_id not in _LOGIN_SUPPORTED_PROVIDERS:
+        raise ControlError(
+            422,
+            "invalid_body",
+            f"{provider_id!r} accounts must use direct creation (accounts.create)",
+        )
 
     with session_scope(ctx.engine) as s:
+        if s.get(Provider, provider_id) is None:
+            raise ControlError(404, "not_found", f"provider {provider_id!r} does not exist")
         exists = s.scalar(select(Account.id).where(Account.name == body.name)) is not None
     if exists and not body.overwrite:
         raise ControlError(409, "already_exists", f"account {body.name} already exists")
 
     pool = _ensure_pool_with_keyring(ctx)
     mgr = _login_manager_for(ctx)
-    roles = list(body.roles) if body.roles is not None else default_roles_for(body.provider)
 
     def _on_complete(staging_home: Path) -> dict[str, Any]:
         creds, meta = extract_sandbox_login_credentials(
-            body.provider,
+            provider_id,
             staging_home,
-            zai_api_key=body.zai_api_key,
+            monitor_api_key=body.monitor_api_key,
         )
         entry = BundleAccountEntry(
             name=body.name,
-            provider=body.provider,
+            provider_id=provider_id,
+            auth_method="cli_oauth",
+            region=body.region,
             subject=None,
-            roles=roles,
             priority=body.priority,
-            max_concurrent=body.max_concurrent or default_concurrency_for(body.provider),
+            max_concurrent=body.max_concurrent,
             weekly_min=body.weekly_min,
             five_hour_min=body.five_hour_min,
-            daily_token_limit=body.daily_token_limit,
-            weekly_token_limit=body.weekly_token_limit,
-            daily_request_limit=body.daily_request_limit,
+            daily_token_limit=body.daily_token_limit or None,
+            weekly_token_limit=body.weekly_token_limit or None,
+            daily_request_limit=body.daily_request_limit or None,
             metadata_json=meta,
             credentials=creds,
         )
@@ -863,7 +1033,7 @@ def handle_accounts_login_start(ctx: Any, body: AccountLoginStartBody, actor: st
 
     try:
         sess_info = mgr.start(
-            provider=body.provider,
+            provider=provider_id,
             account_name=body.name,
             on_complete=_on_complete,
             region=body.region,
@@ -878,7 +1048,7 @@ def handle_accounts_login_start(ctx: Any, body: AccountLoginStartBody, actor: st
         add_event(
             s,
             "ctl_accounts_login_start",
-            {"actor": actor, "account": body.name, "provider": body.provider, "session_id": sess_info["session_id"]},
+            {"actor": actor, "account": body.name, "provider_id": provider_id, "session_id": sess_info["session_id"]},
         )
     return sess_info
 
@@ -928,110 +1098,6 @@ def handle_accounts_login_cancel(ctx: Any, body: AccountLoginSessionBody, actor:
     return res
 
 
-@register("accounts.set_limits", "write", AccountSetLimitsBody)
-def handle_accounts_set_limits(ctx: Any, body: AccountSetLimitsBody, actor: str) -> dict[str, Any]:
-    pool = _pool_for(ctx)
-    now = utcnow()
-    fields_set = body.model_fields_set - {"name"}
-
-    if "roles" in fields_set:
-        if body.roles is None:
-            raise ControlError(422, "invalid_body", "roles cannot be null")
-    if "priority" in fields_set and body.priority is None:
-        raise ControlError(422, "invalid_body", "priority cannot be null")
-    if "max_concurrent" in fields_set and body.max_concurrent is None:
-        raise ControlError(422, "invalid_body", "max_concurrent cannot be null")
-
-    with session_scope(ctx.engine) as s:
-        a = s.scalar(select(Account).where(Account.name == body.name).with_for_update())
-        if a is None:
-            raise ControlError(404, "not_found", f"account {body.name} not found")
-
-        if "roles" in fields_set and body.roles is not None:
-            a.roles = list(body.roles)
-        if "priority" in fields_set and body.priority is not None:
-            a.priority = body.priority
-        if "max_concurrent" in fields_set and body.max_concurrent is not None:
-            a.max_concurrent = body.max_concurrent
-
-        for nullable_field in (
-            "weekly_min",
-            "five_hour_min",
-            "daily_token_limit",
-            "weekly_token_limit",
-            "daily_request_limit",
-        ):
-            if nullable_field in fields_set:
-                val = getattr(body, nullable_field)
-                if nullable_field in ("daily_token_limit", "weekly_token_limit", "daily_request_limit") and val == 0:
-                    val = None
-                setattr(a, nullable_field, val)
-
-        meta = dict(a.metadata_json or {})
-        meta_changed = False
-        if "models" in fields_set:
-            clean_models = [str(m).strip() for m in (body.models or []) if isinstance(m, str) and m.strip()]
-            if clean_models:
-                meta["models"] = list(dict.fromkeys(clean_models))
-            else:
-                meta.pop("models", None)
-            meta_changed = True
-        if "base_url" in fields_set:
-            if a.provider == "openai_compat":
-                from tlmc.accounts.adapters.open_api import normalize_openai_compat_base_url
-
-                bu = normalize_openai_compat_base_url(body.base_url) or ""
-            else:
-                bu = (body.base_url or "").strip().rstrip("/")
-            if bu:
-                meta["base_url"] = bu
-            else:
-                meta.pop("base_url", None)
-            meta_changed = True
-        if "region" in fields_set:
-            if body.region:
-                meta["region"] = body.region
-            else:
-                meta.pop("region", None)
-            meta_changed = True
-        if "wire_api" in fields_set:
-            if body.wire_api:
-                meta["wire_api"] = body.wire_api
-            else:
-                meta.pop("wire_api", None)
-            meta_changed = True
-        if "pricing" in fields_set:
-            clean_pricing = body.pricing.to_clean_dict() if body.pricing is not None else {}
-            if clean_pricing:
-                meta["pricing"] = clean_pricing
-            else:
-                meta.pop("pricing", None)
-            meta_changed = True
-        if "daily_budget_usd" in fields_set:
-            if body.daily_budget_usd is not None and body.daily_budget_usd > 0:
-                meta["daily_budget_usd"] = float(body.daily_budget_usd)
-            else:
-                meta.pop("daily_budget_usd", None)
-            meta_changed = True
-        if "weekly_budget_usd" in fields_set:
-            if body.weekly_budget_usd is not None and body.weekly_budget_usd > 0:
-                meta["weekly_budget_usd"] = float(body.weekly_budget_usd)
-            else:
-                meta.pop("weekly_budget_usd", None)
-            meta_changed = True
-        if meta_changed:
-            a.metadata_json = meta
-
-        add_event(
-            s,
-            "ctl_accounts_set_limits",
-            {"actor": actor, "account": a.name, "fields": sorted(fields_set)},
-        )
-        s.flush()
-        acct_out = _serialize_account(a, pool, now)
-    return {"account": acct_out}
-
-
 @register("accounts.remove", "write", AccountRemoveBody)
 def handle_accounts_remove(ctx: Any, body: AccountRemoveBody, actor: str) -> dict[str, Any]:
     with session_scope(ctx.engine) as s:
@@ -1039,32 +1105,43 @@ def handle_accounts_remove(ctx: Any, body: AccountRemoveBody, actor: str) -> dic
         if a is None:
             raise ControlError(404, "not_found", f"account {body.name} not found")
 
-        pinned = (
+        profile_refs = list(
+            s.scalars(select(ProfileAccount.profile_name).where(ProfileAccount.account_id == a.id))
+        )
+        pinned_tasks = (
             s.scalar(
                 select(func.count())
                 .select_from(Task)
-                .where(Task.prover_account_id == a.id, Task.finished_at.is_(None))
+                .where(Task.pinned_account_id == a.id, Task.finished_at.is_(None))
             )
             or 0
         )
-        if pinned and not body.force:
+        if (profile_refs or pinned_tasks) and not body.force:
+            reasons: list[str] = []
+            if profile_refs:
+                reasons.append(f"pinned in profile(s): {', '.join(sorted(profile_refs))}")
+            if pinned_tasks:
+                reasons.append(f"pinned on {pinned_tasks} unfinished task(s)")
             raise ControlError(
                 409,
-                "pinned_tasks",
-                f"refusing to remove {body.name}: {pinned} unfinished task(s) are pinned to it",
+                "in_use",
+                f"refusing to remove {body.name}: {'; '.join(reasons)}",
             )
 
+        if profile_refs:
+            s.execute(delete(ProfileAccount).where(ProfileAccount.account_id == a.id))
+
         for model, attr in (
-            (Task, "prover_account_id"),
+            (Task, "affinity_account_id"),
+            (Task, "pinned_account_id"),
             (Round, "reviewer_account_id"),
             (AgentRun, "account_id"),
             (QuotaSnapshot, "account_id"),
-            (Submission, "account_id"),
         ):
             for row in s.scalars(select(model).where(getattr(model, attr) == a.id)):
                 setattr(row, attr, None)
 
-        aid, prov = a.id, a.provider
+        aid, prov_id = a.id, a.provider_id
         s.delete(a)
         add_event(
             s,
@@ -1074,13 +1151,16 @@ def handle_accounts_remove(ctx: Any, body: AccountRemoveBody, actor: str) -> dic
                 "account": body.name,
                 "force": body.force,
                 "purge_sandbox": body.purge_sandbox,
-                "pinned_tasks": int(pinned),
+                "profile_refs": sorted(profile_refs),
+                "pinned_tasks": int(pinned_tasks),
             },
         )
 
+    _routing_cache(ctx).bump()
+
     purged = False
-    if body.purge_sandbox and prov != "github":
-        sbx_dir = accounts_dir() / prov / str(aid)
+    if body.purge_sandbox:
+        sbx_dir = _sandboxes_dir(ctx) / prov_id / str(aid)
         if sbx_dir.exists():
             shutil.rmtree(sbx_dir, ignore_errors=True)
             purged = not sbx_dir.exists()

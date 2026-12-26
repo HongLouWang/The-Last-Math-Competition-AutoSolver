@@ -10,6 +10,7 @@ def register_all() -> None:
         actions,
         artifacts_ops,
         ctx_ops,
+        github_ops,
         providers_ops,
         queries,
         routing_ops,

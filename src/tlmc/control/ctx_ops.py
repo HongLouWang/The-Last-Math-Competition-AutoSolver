@@ -122,8 +122,9 @@ def _serialize_run(
         "problem_id": problem_id,
         "round_n": run.round_n,
         "account_id": _iso(run.account_id),
-        "account_name": account_name,
-        "account_provider": run.account_provider,
+        "account_name": account_name or run.account_name_snapshot,
+        "account_name_snapshot": run.account_name_snapshot,
+        "provider_id": run.provider_id,
         "agent": run.agent,
         "agent_profile": run.agent_profile,
         "model": run.model,
@@ -138,6 +139,17 @@ def _serialize_run(
         "output_tokens": run.output_tokens if run.output_tokens is not None else (live_trace.output_tokens if live_trace is not None else None),
         "cache_hit_tokens": run.cache_hit_tokens if run.cache_hit_tokens is not None else (live_trace.cache_hit_tokens if live_trace is not None else None),
         "cache_miss_tokens": run.cache_miss_tokens if run.cache_miss_tokens is not None else (live_trace.cache_miss_tokens if live_trace is not None else None),
+        "cache_write_30m_tokens": (
+            run.cache_write_30m_tokens
+            if run.cache_write_30m_tokens is not None
+            else (live_trace.cache_write_30m_tokens if live_trace is not None else None)
+        ),
+        "cache_write_12h_tokens": (
+            run.cache_write_12h_tokens
+            if run.cache_write_12h_tokens is not None
+            else (live_trace.cache_write_12h_tokens if live_trace is not None else None)
+        ),
+        "cost_usd": float(run.cost_usd or 0.0),
         "started_at": _iso(run.started_at),
         "ended_at": _iso(run.ended_at),
         "archived": bool(run.archived),
@@ -318,6 +330,8 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
                             "output_tokens": st.output_tokens,
                             "cache_hit_tokens": st.cache_hit_tokens,
                             "cache_miss_tokens": st.cache_miss_tokens,
+                            "cache_write_30m_tokens": st.cache_write_30m_tokens,
+                            "cache_write_12h_tokens": st.cache_write_12h_tokens,
                         }
                     )
                 run_payload = _serialize_run(
@@ -351,6 +365,8 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
                     "output_tokens": step.output_tokens,
                     "cache_hit_tokens": step.cache_hit_tokens,
                     "cache_miss_tokens": step.cache_miss_tokens,
+                    "cache_write_30m_tokens": step.cache_write_30m_tokens,
+                    "cache_write_12h_tokens": step.cache_write_12h_tokens,
                 }
             )
         run_payload = _serialize_run(run, acct_name, prob_id, run_step_count, running=running)

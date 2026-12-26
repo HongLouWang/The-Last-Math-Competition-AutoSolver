@@ -8,12 +8,16 @@ from typing import Any
 from sqlalchemy import select
 
 from tlmc.config import load_settings
-from tlmc.db.models import Account, Task
+from tlmc.db.models import Account, AgentProfile, Task
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope
 from tlmc.states import TaskState
 
 RESUMABLE_STATES = (TaskState.PAUSED_QUOTA, TaskState.PAUSED_MANUAL, TaskState.CRASHED)
+
+
+class TaskRunningError(RuntimeError):
+    """Raised when attempting a mutating operation on a task with an active worker heartbeat."""
 
 
 def _current_settings(ctx):
@@ -78,19 +82,23 @@ def resume_task(ctx, spawner, task_id: uuid.UUID) -> tuple[str, str]:
     return state, "started"
 
 
-def rebind_task_account(
+def pin_task(
     ctx,
     task_id: uuid.UUID,
-    account: str | None = None,
-    auto: bool = False,
+    profile_name: str,
+    account_name: str | None = None,
 ) -> dict[str, Any]:
-    """Rebind a non-running, unfinished task to a named prover account or auto-routing.
+    """Pin an unfinished, non-running task to a specific ``AgentProfile`` and optional ``Account``.
 
-    Clears CLI session IDs and ``resume_after`` while preserving workspace files.
-    Raises ``LookupError`` if task or account is missing, ``ValueError`` on invalid arguments or illegal state.
+    Raises ``TaskRunningError`` if the worker is alive, ``LookupError`` if the task, profile, or
+    account does not exist, and ``ValueError`` if the task is finished or the account's provider
+    does not match the profile's ``provider_id``.
     """
-    if bool(account) == bool(auto):
-        raise ValueError("specify exactly one of account or auto")
+    if ctx.redis_state.is_alive(str(task_id)):
+        raise TaskRunningError(f"task {task_id} is currently running")
+
+    clean_profile = profile_name.strip()
+    clean_account = account_name.strip() if account_name else None
 
     with session_scope(ctx.engine) as s:
         t = s.get(Task, task_id, with_for_update=True)
@@ -98,92 +106,77 @@ def rebind_task_account(
             raise LookupError(f"task {task_id} not found")
         if t.finished_at is not None:
             raise ValueError(f"task {task_id} is already finished")
-        if ctx.redis_state.is_alive(str(task_id)):
-            raise ValueError(f"task {task_id} is currently running")
 
-        prev_provider = t.prover_provider
-        if auto:
-            t.prover_account_id = None
-            t.prover_agent_profile = None
-            t.prover_coding_agent = None
-            t.prover_provider = None
-            t.prover_model = None
-            t.prover_thinking_effort = None
-        else:
-            acct = s.scalar(select(Account).where(Account.name == account))
+        prof = s.get(AgentProfile, clean_profile)
+        if prof is None:
+            raise LookupError(f"profile {clean_profile!r} not found")
+
+        acct_id: uuid.UUID | None = None
+        acct_name_out: str | None = None
+        if clean_account is not None:
+            acct = s.scalar(select(Account).where(Account.name == clean_account))
             if acct is None:
-                raise LookupError(f"account {account!r} not found")
-            t.prover_account_id = acct.id
-            t.prover_provider = acct.provider
-            if acct.provider != prev_provider:
-                t.prover_model = None
-                t.prover_agent_profile = None
+                raise LookupError(f"account {clean_account!r} not found")
+            if acct.provider_id != prof.provider_id:
+                raise ValueError(
+                    f"account {clean_account!r} belongs to provider {acct.provider_id!r}, "
+                    f"not profile provider {prof.provider_id!r}"
+                )
+            acct_id = acct.id
+            acct_name_out = acct.name
 
-        t.prover_session_id = None
-        t.zcode_session_id = None
+        t.pinned_profile_name = prof.name
+        t.pinned_account_id = acct_id
         t.resume_after = None
-        target_label = account or "auto"
+
         add_event(
             s,
-            "task_account_rebound",
-            {"account": target_label, "prover_provider": t.prover_provider},
+            "task_pinned",
+            {
+                "pinned_profile_name": prof.name,
+                "pinned_account_id": str(acct_id) if acct_id is not None else None,
+                "pinned_account_name": acct_name_out,
+            },
             task_id=t.id,
             problem_id=t.problem_id,
         )
-        return {"task_id": str(t.id), "account": target_label, "prover_provider": t.prover_provider}
+        return {
+            "task_id": str(t.id),
+            "pinned_profile_name": prof.name,
+            "pinned_account_id": str(acct_id) if acct_id is not None else None,
+            "pinned_account_name": acct_name_out,
+        }
 
 
-_PINNED_PROVER_ATTRS = (
-    "prover_account_id",
-    "prover_agent_profile",
-    "prover_coding_agent",
-    "prover_provider",
-    "prover_model",
-    "prover_thinking_effort",
-    "prover_session_id",
-    "zcode_session_id",
-)
+def unpin_task(ctx, task_id: uuid.UUID) -> dict[str, Any]:
+    """Clear operator debug pin on an unfinished, non-running task.
 
-
-def sync_tasks_policy(ctx) -> dict[str, Any]:
-    """Clear pinned prover account/profile/model bindings on all unfinished, non-running tasks.
-
-    Preserves workspace files, clears CLI session IDs and ``resume_after`` so tasks pick up
-    the current Models & Review Policy on their next run. Running tasks are skipped.
+    Raises ``TaskRunningError`` if the worker is alive, ``LookupError`` if missing, and
+    ``ValueError`` if already finished.
     """
-    synced_ids: list[str] = []
-    already_auto = 0
-    skipped_running = 0
+    if ctx.redis_state.is_alive(str(task_id)):
+        raise TaskRunningError(f"task {task_id} is currently running")
 
     with session_scope(ctx.engine) as s:
-        tasks = list(
-            s.scalars(select(Task).where(Task.finished_at.is_(None)).with_for_update())
-        )
-        for t in tasks:
-            if ctx.redis_state.is_alive(str(t.id)):
-                skipped_running += 1
-                continue
-            had_pin = any(getattr(t, attr) is not None for attr in _PINNED_PROVER_ATTRS)
-            if had_pin:
-                for attr in _PINNED_PROVER_ATTRS:
-                    setattr(t, attr, None)
-                t.resume_after = None
-                synced_ids.append(str(t.id))
-                add_event(
-                    s,
-                    "task_account_rebound",
-                    {"account": "auto", "prover_provider": None, "reason": "sync_policy"},
-                    task_id=t.id,
-                    problem_id=t.problem_id,
-                )
-            else:
-                if t.resume_after is not None:
-                    t.resume_after = None
-                already_auto += 1
+        t = s.get(Task, task_id, with_for_update=True)
+        if t is None:
+            raise LookupError(f"task {task_id} not found")
+        if t.finished_at is not None:
+            raise ValueError(f"task {task_id} is already finished")
 
-    return {
-        "synced": len(synced_ids),
-        "already_auto": already_auto,
-        "skipped_running": skipped_running,
-        "task_ids": synced_ids,
-    }
+        t.pinned_profile_name = None
+        t.pinned_account_id = None
+        t.resume_after = None
+
+        add_event(
+            s,
+            "task_unpinned",
+            {"pinned_profile_name": None, "pinned_account_id": None},
+            task_id=t.id,
+            problem_id=t.problem_id,
+        )
+        return {
+            "task_id": str(t.id),
+            "pinned_profile_name": None,
+            "pinned_account_id": None,
+        }

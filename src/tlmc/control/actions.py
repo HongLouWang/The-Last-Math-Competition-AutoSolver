@@ -14,7 +14,7 @@ from tlmc.db.repo import add_event, reset_problem
 from tlmc.db.session import session_scope
 from tlmc.rework.repo import unlock
 from tlmc.states import Pause
-from tlmc.task_ops import approve_submission, rebind_task_account, resume_task, sync_tasks_policy
+from tlmc.task_ops import TaskRunningError, approve_submission, pin_task, resume_task, unpin_task
 
 
 class _StrictBody(BaseModel):
@@ -53,14 +53,14 @@ class TaskResumeBody(_StrictBody):
     task_id: str
 
 
-class TaskRebindAccountBody(_StrictBody):
+class TaskPinBody(_StrictBody):
     task_id: str
-    account: str | None = Field(None, min_length=1, max_length=64)
-    auto: bool = False
+    profile_name: str = Field(..., min_length=1, max_length=64)
+    account_name: str | None = Field(None, min_length=1, max_length=64)
 
 
-class TasksSyncPolicyBody(_StrictBody):
-    pass
+class TaskUnpinBody(_StrictBody):
+    task_id: str
 
 
 @register("config.patch", "write", ConfigPatchBody)
@@ -170,16 +170,47 @@ def handle_tasks_resume(ctx: Any, body: TaskResumeBody, actor: str) -> dict[str,
     return {"task_id": str(tid), "state": state, "result": res}
 
 
-@register("tasks.rebind_account", "write", TaskRebindAccountBody)
-def handle_tasks_rebind_account(ctx: Any, body: TaskRebindAccountBody, actor: str) -> dict[str, Any]:
+@register("tasks.pin", "write", TaskPinBody)
+def handle_tasks_pin(ctx: Any, body: TaskPinBody, actor: str) -> dict[str, Any]:
     try:
         tid = uuid.UUID(body.task_id)
     except ValueError as exc:
         raise ControlError(422, "invalid_body", "invalid task UUID") from exc
-    if bool(body.account) == bool(body.auto):
-        raise ControlError(422, "invalid_body", "specify exactly one of account or auto=true")
     try:
-        out = rebind_task_account(ctx, tid, account=body.account, auto=body.auto)
+        out = pin_task(ctx, tid, body.profile_name, account_name=body.account_name)
+    except TaskRunningError as exc:
+        raise ControlError(409, "task_running", str(exc)) from exc
+    except LookupError as exc:
+        raise ControlError(404, "not_found", str(exc)) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        status = 409 if "finished" in msg else 422
+        code = "illegal_state" if status == 409 else "invalid_body"
+        raise ControlError(status, code, msg) from exc
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_tasks_pin",
+            {
+                "actor": actor,
+                "pinned_profile_name": out["pinned_profile_name"],
+                "pinned_account_id": out["pinned_account_id"],
+            },
+            task_id=tid,
+        )
+    return out
+
+
+@register("tasks.unpin", "write", TaskUnpinBody)
+def handle_tasks_unpin(ctx: Any, body: TaskUnpinBody, actor: str) -> dict[str, Any]:
+    try:
+        tid = uuid.UUID(body.task_id)
+    except ValueError as exc:
+        raise ControlError(422, "invalid_body", "invalid task UUID") from exc
+    try:
+        out = unpin_task(ctx, tid)
+    except TaskRunningError as exc:
+        raise ControlError(409, "task_running", str(exc)) from exc
     except LookupError as exc:
         raise ControlError(404, "not_found", str(exc)) from exc
     except ValueError as exc:
@@ -187,25 +218,8 @@ def handle_tasks_rebind_account(ctx: Any, body: TaskRebindAccountBody, actor: st
     with session_scope(ctx.engine) as s:
         add_event(
             s,
-            "ctl_tasks_rebind_account",
-            {"actor": actor, "account": out["account"], "prover_provider": out["prover_provider"]},
+            "ctl_tasks_unpin",
+            {"actor": actor},
             task_id=tid,
-        )
-    return out
-
-
-@register("tasks.sync_policy", "write", TasksSyncPolicyBody)
-def handle_tasks_sync_policy(ctx: Any, body: TasksSyncPolicyBody, actor: str) -> dict[str, Any]:
-    out = sync_tasks_policy(ctx)
-    with session_scope(ctx.engine) as s:
-        add_event(
-            s,
-            "ctl_tasks_sync_policy",
-            {
-                "actor": actor,
-                "synced": out["synced"],
-                "already_auto": out["already_auto"],
-                "skipped_running": out["skipped_running"],
-            },
         )
     return out

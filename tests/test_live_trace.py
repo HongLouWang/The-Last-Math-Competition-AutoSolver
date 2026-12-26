@@ -56,6 +56,8 @@ def live_env(tmp_path: Path):
                 output_tokens INTEGER,
                 cache_hit_tokens INTEGER,
                 cache_miss_tokens INTEGER,
+                cache_write_30m_tokens INTEGER,
+                cache_write_12h_tokens INTEGER,
                 tsv TEXT
             )
             """
@@ -293,9 +295,38 @@ def test_worker_creates_active_run_before_agent_finishes(live_env, tmp_path: Pat
         def clear_heartbeat(self, *_a, **_kw) -> None:
             pass
 
-    class FakeQuota:
-        def check(self, *_a, **_kw):
-            return SimpleNamespace(ok=True, reason="", resume_after=None)
+    class FakePool:
+        routing_cache = SimpleNamespace(
+            get=lambda: SimpleNamespace(
+                resolve_role=lambda _r: (SimpleNamespace(timeout_hours=48.0, extra_options={}), [])
+            )
+        )
+
+        def acquire_agent(self, role, **_kw):
+            acct = SimpleNamespace(id=None, name="fake-zcode", provider_id="zai_sub", auth_method="cli_oauth")
+            lease = SimpleNamespace(
+                lease_id="l1",
+                account=acct,
+                provider_id="zai_sub",
+                provider_kind="subscription",
+                coding_agent="zcode",
+                agent_profile="zcode-glm-max",
+                model="GLM-5.4",
+                thinking_effort="max",
+                sandbox_home=None,
+                env_overrides={},
+                credentials={},
+                resume_session=None,
+                model_pricing=None,
+                runtime_overlay=None,
+            )
+            return lease, None, None
+
+        def release_agent(self, *_a, **_kw) -> None:
+            pass
+
+        def renew_lease(self, *_a, **_kw) -> bool:
+            return True
 
     with session_scope(live_env.engine) as s:
         s.add(
@@ -310,13 +341,13 @@ def test_worker_creates_active_run_before_agent_finishes(live_env, tmp_path: Pat
         s.add(Task(id=tid, problem_id="000000000062", state=TaskState.PROVING, workspace_path=str(ws)))
 
     redis_fake = FakeRedis()
+    prover = ObservingProver()
     deps = WorkerDeps(
         engine=live_env.engine,
         settings_fn=live_env.settings_fn,
         redis_state=redis_fake,
-        prover=ObservingProver(),
-        reviewer=ObservingProver(),
-        quota=FakeQuota(),
+        account_pool=FakePool(),
+        runner_factory=lambda _lease, **_kw: prover,
         checker=lambda *_a: SimpleNamespace(ok=True, to_dict=lambda: {}, feedback=lambda: ""),
         submitter=None,
         lean_template=tmp_path / "tpl",
@@ -454,9 +485,38 @@ def test_worker_closes_orphaned_run_and_clips_long_failure_code(live_env, tmp_pa
         def archive_enqueue(self, payload: dict) -> None:
             self.enqueued.append(payload)
 
-    class FakeQuota:
-        def check(self, *_a, **_kw):
-            return SimpleNamespace(ok=True, reason="", resume_after=None)
+    class FakePool:
+        routing_cache = SimpleNamespace(
+            get=lambda: SimpleNamespace(
+                resolve_role=lambda _r: (SimpleNamespace(timeout_hours=48.0, extra_options={}), [])
+            )
+        )
+
+        def acquire_agent(self, role, **_kw):
+            acct = SimpleNamespace(id=None, name="fake-zcode", provider_id="zai_sub", auth_method="cli_oauth")
+            lease = SimpleNamespace(
+                lease_id="l1",
+                account=acct,
+                provider_id="zai_sub",
+                provider_kind="subscription",
+                coding_agent="zcode",
+                agent_profile="zcode-glm-max",
+                model="GLM-5.4",
+                thinking_effort="max",
+                sandbox_home=None,
+                env_overrides={},
+                credentials={},
+                resume_session=None,
+                model_pricing=None,
+                runtime_overlay=None,
+            )
+            return lease, None, None
+
+        def release_agent(self, *_a, **_kw) -> None:
+            pass
+
+        def renew_lease(self, *_a, **_kw) -> bool:
+            return True
 
     with session_scope(live_env.engine) as s:
         s.add(
@@ -486,13 +546,13 @@ def test_worker_closes_orphaned_run_and_clips_long_failure_code(live_env, tmp_pa
         orphan_id = orphan.id
 
     redis_fake = FakeRedis()
+    prover = FailingProver()
     deps = WorkerDeps(
         engine=live_env.engine,
         settings_fn=live_env.settings_fn,
         redis_state=redis_fake,
-        prover=FailingProver(),
-        reviewer=FailingProver(),
-        quota=FakeQuota(),
+        account_pool=FakePool(),
+        runner_factory=lambda _lease, **_kw: prover,
         checker=lambda *_a: SimpleNamespace(ok=True, to_dict=lambda: {}, feedback=lambda: ""),
         submitter=None,
         lean_template=tmp_path / "tpl",
@@ -581,8 +641,8 @@ def test_resumer_detect_crashes_closes_orphaned_agent_runs(live_env, tmp_path: P
             engine=live_env.engine,
             settings_fn=live_env.settings_fn,
             redis_state=redis_fake,
-            quota=None,
             spawner=None,
+            account_pool=None,  # type: ignore[arg-type]
             clock=lambda: now,
             alive_fn=lambda *_a: False,
         )
