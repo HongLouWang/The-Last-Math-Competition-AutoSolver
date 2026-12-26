@@ -291,3 +291,98 @@ def test_resume_supports_paused_quota_and_crashed_and_cli_delegates(ops_ctx, mon
     cli_bad = runner.invoke(app, ["task", "rebind-account", str(tid_q), "--account", "missing-acct"])
     assert cli_bad.exit_code == 1
     assert "not found" in cli_bad.stdout
+
+
+def test_sync_tasks_policy_clears_pinned_non_running_tasks(ops_ctx):
+    tid_pinned = uuid.uuid4()
+    tid_auto = uuid.uuid4()
+    tid_running = uuid.uuid4()
+    tid_done = uuid.uuid4()
+    aid = uuid.uuid4()
+    with session_scope(ops_ctx.engine) as s:
+        for pid in ("00000000001", "00000000002", "00000000003", "00000000004"):
+            _seed_problem(s, pid)
+        s.add(
+            Account(
+                id=aid,
+                name="zai-1",
+                provider="zai",
+                roles=["prover"],
+                encrypted_credentials="e",
+                credentials_sha256="2" * 64,
+            )
+        )
+        s.add_all(
+            [
+                Task(
+                    id=tid_pinned,
+                    problem_id="00000000001",
+                    state=TaskState.PAUSED_MANUAL,
+                    prover_account_id=aid,
+                    prover_agent_profile="old-prof",
+                    prover_coding_agent="zcode",
+                    prover_provider="zai",
+                    prover_model="GLM-5.4",
+                    prover_thinking_effort="high",
+                    prover_session_id="sess-1",
+                    zcode_session_id="sess-1",
+                    resume_after=utcnow(),
+                ),
+                Task(
+                    id=tid_auto,
+                    problem_id="00000000002",
+                    state=TaskState.PAUSED_QUOTA,
+                    resume_after=utcnow(),
+                ),
+                Task(
+                    id=tid_running,
+                    problem_id="00000000003",
+                    state=TaskState.PROVING,
+                    prover_account_id=aid,
+                    prover_provider="zai",
+                    prover_model="GLM-5.4",
+                ),
+                Task(
+                    id=tid_done,
+                    problem_id="00000000004",
+                    state=TaskState.SUBMITTED,
+                    prover_account_id=aid,
+                    prover_provider="zai",
+                    prover_model="GLM-5.4",
+                    finished_at=utcnow(),
+                ),
+            ]
+        )
+
+    ops_ctx.redis_state.heartbeat(str(tid_running))
+
+    res = ACTIONS["tasks.sync_policy"].handler(ops_ctx, ACTIONS["tasks.sync_policy"].model(), "session-1")
+    assert res == {
+        "synced": 1,
+        "already_auto": 1,
+        "skipped_running": 1,
+        "task_ids": [str(tid_pinned)],
+    }
+
+    with session_scope(ops_ctx.engine) as s:
+        t_pinned = s.get(Task, tid_pinned)
+        assert t_pinned.prover_account_id is None
+        assert t_pinned.prover_agent_profile is None
+        assert t_pinned.prover_coding_agent is None
+        assert t_pinned.prover_provider is None
+        assert t_pinned.prover_model is None
+        assert t_pinned.prover_thinking_effort is None
+        assert t_pinned.prover_session_id is None
+        assert t_pinned.zcode_session_id is None
+        assert t_pinned.resume_after is None
+
+        t_auto = s.get(Task, tid_auto)
+        assert t_auto.resume_after is None
+
+        t_running = s.get(Task, tid_running)
+        assert t_running.prover_account_id == aid
+        assert t_running.prover_provider == "zai"
+
+        t_done = s.get(Task, tid_done)
+        assert t_done.prover_account_id == aid
+        assert t_done.prover_provider == "zai"

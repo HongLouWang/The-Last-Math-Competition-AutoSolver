@@ -1175,5 +1175,17 @@ def task_rebind_account(
     typer.echo(f"task {task_id} rebound to {account or 'auto'}")
 
 
+@task_app.command("sync-policy")
+def task_sync_policy() -> None:
+    """Clear pinned prover bindings on all unfinished, non-running tasks so they use the current model policy."""
+    from tlmc.task_ops import sync_tasks_policy
+
+    c = build_context()
+    out = sync_tasks_policy(c)
+    typer.echo(
+        f"synced={out['synced']} already_auto={out['already_auto']} skipped_running={out['skipped_running']}"
+    )
+
+
 if __name__ == "__main__":
     app()

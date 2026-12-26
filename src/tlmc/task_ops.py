@@ -131,3 +131,59 @@ def rebind_task_account(
             problem_id=t.problem_id,
         )
         return {"task_id": str(t.id), "account": target_label, "prover_provider": t.prover_provider}
+
+
+_PINNED_PROVER_ATTRS = (
+    "prover_account_id",
+    "prover_agent_profile",
+    "prover_coding_agent",
+    "prover_provider",
+    "prover_model",
+    "prover_thinking_effort",
+    "prover_session_id",
+    "zcode_session_id",
+)
+
+
+def sync_tasks_policy(ctx) -> dict[str, Any]:
+    """Clear pinned prover account/profile/model bindings on all unfinished, non-running tasks.
+
+    Preserves workspace files, clears CLI session IDs and ``resume_after`` so tasks pick up
+    the current Models & Review Policy on their next run. Running tasks are skipped.
+    """
+    synced_ids: list[str] = []
+    already_auto = 0
+    skipped_running = 0
+
+    with session_scope(ctx.engine) as s:
+        tasks = list(
+            s.scalars(select(Task).where(Task.finished_at.is_(None)).with_for_update())
+        )
+        for t in tasks:
+            if ctx.redis_state.is_alive(str(t.id)):
+                skipped_running += 1
+                continue
+            had_pin = any(getattr(t, attr) is not None for attr in _PINNED_PROVER_ATTRS)
+            if had_pin:
+                for attr in _PINNED_PROVER_ATTRS:
+                    setattr(t, attr, None)
+                t.resume_after = None
+                synced_ids.append(str(t.id))
+                add_event(
+                    s,
+                    "task_account_rebound",
+                    {"account": "auto", "prover_provider": None, "reason": "sync_policy"},
+                    task_id=t.id,
+                    problem_id=t.problem_id,
+                )
+            else:
+                if t.resume_after is not None:
+                    t.resume_after = None
+                already_auto += 1
+
+    return {
+        "synced": len(synced_ids),
+        "already_auto": already_auto,
+        "skipped_running": skipped_running,
+        "task_ids": synced_ids,
+    }

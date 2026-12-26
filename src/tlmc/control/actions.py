@@ -14,7 +14,7 @@ from tlmc.db.repo import add_event, reset_problem
 from tlmc.db.session import session_scope
 from tlmc.rework.repo import unlock
 from tlmc.states import Pause
-from tlmc.task_ops import approve_submission, rebind_task_account, resume_task
+from tlmc.task_ops import approve_submission, rebind_task_account, resume_task, sync_tasks_policy
 
 
 class _StrictBody(BaseModel):
@@ -57,6 +57,10 @@ class TaskRebindAccountBody(_StrictBody):
     task_id: str
     account: str | None = Field(None, min_length=1, max_length=64)
     auto: bool = False
+
+
+class TasksSyncPolicyBody(_StrictBody):
+    pass
 
 
 @register("config.patch", "write", ConfigPatchBody)
@@ -186,5 +190,22 @@ def handle_tasks_rebind_account(ctx: Any, body: TaskRebindAccountBody, actor: st
             "ctl_tasks_rebind_account",
             {"actor": actor, "account": out["account"], "prover_provider": out["prover_provider"]},
             task_id=tid,
+        )
+    return out
+
+
+@register("tasks.sync_policy", "write", TasksSyncPolicyBody)
+def handle_tasks_sync_policy(ctx: Any, body: TasksSyncPolicyBody, actor: str) -> dict[str, Any]:
+    out = sync_tasks_policy(ctx)
+    with session_scope(ctx.engine) as s:
+        add_event(
+            s,
+            "ctl_tasks_sync_policy",
+            {
+                "actor": actor,
+                "synced": out["synced"],
+                "already_auto": out["already_auto"],
+                "skipped_running": out["skipped_running"],
+            },
         )
     return out
