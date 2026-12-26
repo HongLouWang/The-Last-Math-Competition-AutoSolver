@@ -977,7 +977,12 @@ def handle_accounts_set_limits(ctx: Any, body: AccountSetLimitsBody, actor: str)
                 meta.pop("models", None)
             meta_changed = True
         if "base_url" in fields_set:
-            bu = (body.base_url or "").strip().rstrip("/")
+            if a.provider == "openai_compat":
+                from tlmc.accounts.adapters.open_api import normalize_openai_compat_base_url
+
+                bu = normalize_openai_compat_base_url(body.base_url) or ""
+            else:
+                bu = (body.base_url or "").strip().rstrip("/")
             if bu:
                 meta["base_url"] = bu
             else:

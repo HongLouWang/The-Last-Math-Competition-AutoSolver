@@ -20,6 +20,23 @@ from tlmc.quota.base import QuotaReading
 OPEN_CLI_AGENTS: frozenset[CodingAgentId] = frozenset({"zcode", "opencode", "mcode"})
 
 
+_OPENAI_COMPAT_ENDPOINT_SUFFIXES: tuple[str, ...] = ("/chat/completions", "/responses")
+
+
+def normalize_openai_compat_base_url(raw: str | None) -> str | None:
+    """Strip trailing endpoint paths (/chat/completions, /responses) from an OpenAI-compatible base URL."""
+    val = (raw or "").strip().rstrip("/")
+    if not val:
+        return None
+    while True:
+        low = val.lower()
+        matched = next((s for s in _OPENAI_COMPAT_ENDPOINT_SUFFIXES if low.endswith(s)), None)
+        if matched is None:
+            break
+        val = val[: -len(matched)].rstrip("/")
+    return val or None
+
+
 def _clean_base_url(raw: str | None, default: str) -> str:
     val = (raw or "").strip().rstrip("/")
     return val or default
@@ -60,6 +77,9 @@ class _BaseOpenApiAdapter:
     def _protocol_for(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None) -> RuntimeProtocol:
         return self.default_protocol
 
+    def _normalize_base_url(self, raw: str | None) -> str:
+        return _clean_base_url(raw, self.default_base_url)
+
     def build_runtime_overlay(
         self,
         creds: dict[str, Any],
@@ -69,7 +89,7 @@ class _BaseOpenApiAdapter:
         if not api_key:
             return None
         meta = metadata or {}
-        base_url = _clean_base_url(creds.get("base_url") or meta.get("base_url"), self.default_base_url)
+        base_url = self._normalize_base_url(creds.get("base_url") or meta.get("base_url"))
         headers = creds.get("headers") if isinstance(creds.get("headers"), dict) else {}
         return RuntimeProviderOverlay(
             provider_id="tlmc-runtime",
@@ -109,7 +129,7 @@ class _BaseOpenApiAdapter:
         return None
 
     def infer_subject(self, creds: dict[str, Any]) -> str | None:
-        base_url = _clean_base_url(creds.get("base_url"), self.default_base_url)
+        base_url = self._normalize_base_url(creds.get("base_url"))
         host = _url_host(base_url)
         return host or str(self.provider)
 
@@ -140,6 +160,9 @@ class OpenAICompatAdapter(_BaseOpenApiAdapter):
     provider: ProviderId = "openai_compat"
     default_base_url = "https://api.openai.com/v1"
     default_protocol: RuntimeProtocol = "openai_chat"
+
+    def _normalize_base_url(self, raw: str | None) -> str:
+        return normalize_openai_compat_base_url(raw) or self.default_base_url
 
     def _protocol_for(self, creds: dict[str, Any], metadata: dict[str, Any] | None = None) -> RuntimeProtocol:
         meta = metadata or {}

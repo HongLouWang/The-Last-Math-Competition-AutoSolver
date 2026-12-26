@@ -78,6 +78,16 @@ def test_direct_credentials_enforce_subscription_only_on_proprietary_providers()
     assert oc_meta["base_url"] == "https://api.deepseek.com/v1"
     assert oc_meta["models"] == ["deepseek-reasoner", "deepseek-chat"]
 
+    for raw_url in (
+        "https://api.openlux.ai/v1/chat/completions",
+        "https://api.openlux.ai/v1/chat/completions/",
+        "https://api.openlux.ai/v1/responses",
+        "https://api.openlux.ai/v1/RESPONSES/",
+    ):
+        c2, m2 = build_direct_credentials("openai_compat", api_key="sk-x", base_url=raw_url)
+        assert c2["base_url"] == "https://api.openlux.ai/v1"
+        assert m2["base_url"] == "https://api.openlux.ai/v1"
+
 
 def test_subscription_adapters_strip_api_keys_and_block_legacy_apikey_creds():
     cx = CodexAdapter()
@@ -117,6 +127,10 @@ def test_open_provider_compatibility_and_runtime_overlays():
     ac = AnthropicCompatAdapter()
     gm = GeminiApiAdapter()
     assert oa.compatible_coding_agents({"api_key": "k", "base_url": "https://api.deepseek.com/v1"}, {}) == frozenset({"zcode", "opencode", "mcode"})
+    ov_chat = oa.build_runtime_overlay({"api_key": "k", "base_url": "https://api.openlux.ai/v1/chat/completions/"}, {})
+    assert ov_chat is not None and ov_chat.base_url == "https://api.openlux.ai/v1"
+    ov_resp = oa.build_runtime_overlay({"api_key": "k", "base_url": "https://api.openlux.ai/v1/responses"}, {"wire_api": "responses"})
+    assert ov_resp is not None and ov_resp.base_url == "https://api.openlux.ai/v1"
     assert ac.compatible_coding_agents({"api_key": "k"}, {}) == frozenset({"zcode", "opencode", "mcode"})
     assert gm.compatible_coding_agents({"api_key": "k"}, {}) == frozenset({"zcode", "opencode", "mcode"})
 

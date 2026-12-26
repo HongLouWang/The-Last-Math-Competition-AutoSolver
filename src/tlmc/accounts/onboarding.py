@@ -451,7 +451,9 @@ def build_direct_credentials(
     if prov == "openai_compat":
         if not key:
             raise ValueError("openai_compat requires api_key")
-        eff_url = clean_url or "https://api.openai.com/v1"
+        from tlmc.accounts.adapters.open_api import normalize_openai_compat_base_url
+
+        eff_url = normalize_openai_compat_base_url(clean_url) or "https://api.openai.com/v1"
         eff_wire = (wire_api or "chat_completions").strip().lower()
         if eff_wire not in _VALID_WIRE_APIS:
             raise ValueError(f"wire_api must be one of {sorted(_VALID_WIRE_APIS)}")
