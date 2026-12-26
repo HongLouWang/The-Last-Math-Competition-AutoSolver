@@ -17,6 +17,7 @@ class CandidateInput:
     active_leases: int
     usage: tuple[int, int, int]  # (daily_tokens, weekly_tokens, daily_requests)
     compatible_agents: frozenset[str] | None = None
+    cost_usage: tuple[float, float] = (0.0, 0.0)  # (daily_cost_usd, weekly_cost_usd)
 
 
 @dataclass(frozen=True)
@@ -89,33 +90,52 @@ def rank_candidates(
             reasons.append(f"{acct.name}: cooldown until {acct.cooldown_until.isoformat()}")
             resumes.append(acct.cooldown_until)
             continue
-        # Layer 5: Local daily/weekly token & request caps
+        # Layer 5: Local daily/weekly budget (USD for API-key accounts), token, & request caps
         d_tok, w_tok, d_req = cand.usage
+        d_cost, w_cost = cand.cost_usage
         local_headrooms: list[float] = []
-        if acct.daily_token_limit is not None and acct.daily_token_limit > 0:
-            if d_tok >= acct.daily_token_limit:
-                reasons.append(f"{acct.name}: daily token cap {acct.daily_token_limit} reached")
+        d_budget = acct.daily_budget_usd()
+        w_budget = acct.weekly_budget_usd()
+        if d_budget is not None and d_budget > 0:
+            if d_cost >= d_budget:
+                reasons.append(f"{acct.name}: daily budget ${d_budget:.2f} reached (${d_cost:.4f})")
                 resumes.append(_next_day_utc(now))
                 continue
-            local_headrooms.append(1.0 - d_tok / max(1, acct.daily_token_limit))
-        if acct.weekly_token_limit is not None and acct.weekly_token_limit > 0:
-            if w_tok >= acct.weekly_token_limit:
-                reasons.append(f"{acct.name}: weekly token cap {acct.weekly_token_limit} reached")
+            local_headrooms.append(1.0 - d_cost / d_budget)
+        if w_budget is not None and w_budget > 0:
+            if w_cost >= w_budget:
+                reasons.append(f"{acct.name}: weekly budget ${w_budget:.2f} reached (${w_cost:.4f})")
                 resumes.append(_next_week_utc(now))
                 continue
-            local_headrooms.append(1.0 - w_tok / max(1, acct.weekly_token_limit))
+            local_headrooms.append(1.0 - w_cost / w_budget)
+        if not acct.is_api_key_account():
+            if acct.daily_token_limit is not None and acct.daily_token_limit > 0:
+                if d_tok >= acct.daily_token_limit:
+                    reasons.append(f"{acct.name}: daily token cap {acct.daily_token_limit} reached")
+                    resumes.append(_next_day_utc(now))
+                    continue
+                local_headrooms.append(1.0 - d_tok / max(1, acct.daily_token_limit))
+            if acct.weekly_token_limit is not None and acct.weekly_token_limit > 0:
+                if w_tok >= acct.weekly_token_limit:
+                    reasons.append(f"{acct.name}: weekly token cap {acct.weekly_token_limit} reached")
+                    resumes.append(_next_week_utc(now))
+                    continue
+                local_headrooms.append(1.0 - w_tok / max(1, acct.weekly_token_limit))
         if acct.daily_request_limit is not None and acct.daily_request_limit > 0:
             if d_req >= acct.daily_request_limit:
                 reasons.append(f"{acct.name}: daily request cap {acct.daily_request_limit} reached")
                 resumes.append(_next_day_utc(now))
                 continue
-        # Layer 6: Remote quota floors
+        # Layer 6: Remote quota floors (skipped for API-key accounts, which use USD budgets)
         w_min = acct.weekly_min if acct.weekly_min is not None else default_weekly_min
         h_min = acct.five_hour_min if acct.five_hour_min is not None else default_five_hour_min
         gh_min = acct.five_hour_min if acct.five_hour_min is not None else github_min
-        if cand.readings is None:
-            headroom = 0.5
+        if acct.is_api_key_account():
+            headroom = min(local_headrooms) if local_headrooms else 1.0
             earliest_reset_h: float | None = None
+        elif cand.readings is None:
+            headroom = 0.5
+            earliest_reset_h = None
         else:
             st = evaluate_provider_quota(acct.provider, cand.readings, w_min, h_min, gh_min)
             if not st.ok:

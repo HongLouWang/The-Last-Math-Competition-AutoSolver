@@ -79,6 +79,68 @@ class AccountRecord:
             return []
         return [str(m).strip() for m in raw if isinstance(m, str) and m.strip()]
 
+    def is_api_key_account(self) -> bool:
+        if self.provider in ("openai_compat", "anthropic_compat", "gemini_api"):
+            return True
+        return (self.metadata_json or {}).get("auth_mode") == "api_key"
+
+    def pricing(self) -> dict[str, float]:
+        raw = (self.metadata_json or {}).get("pricing")
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, float] = {}
+        for k in ("input_per_1m_usd", "output_per_1m_usd", "cache_hit_per_1m_usd", "cache_miss_per_1m_usd"):
+            v = raw.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                out[k] = float(v)
+        return out
+
+    def daily_budget_usd(self) -> float | None:
+        v = (self.metadata_json or {}).get("daily_budget_usd")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v)
+        return None
+
+    def weekly_budget_usd(self) -> float | None:
+        v = (self.metadata_json or {}).get("weekly_budget_usd")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v)
+        return None
+
+    def compute_cost_usd(
+        self,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        cache_hit_tokens: int | None = None,
+        cache_miss_tokens: int | None = None,
+    ) -> float:
+        p = self.pricing()
+        if not p:
+            return 0.0
+        in_rate = p.get("input_per_1m_usd", 0.0)
+        out_rate = p.get("output_per_1m_usd", 0.0)
+        hit_rate = p.get("cache_hit_per_1m_usd")
+        miss_rate = p.get("cache_miss_per_1m_usd")
+
+        t_in = max(0, int(input_tokens or 0))
+        t_out = max(0, int(output_tokens or 0))
+        has_cache_usage = cache_hit_tokens is not None or cache_miss_tokens is not None
+        has_cache_pricing = hit_rate is not None or miss_rate is not None
+
+        if has_cache_usage and has_cache_pricing:
+            t_hit = max(0, int(cache_hit_tokens or 0))
+            t_miss = (
+                max(0, int(cache_miss_tokens))
+                if cache_miss_tokens is not None
+                else max(0, t_in - t_hit)
+            )
+            eff_hit = hit_rate if hit_rate is not None else in_rate
+            eff_miss = miss_rate if miss_rate is not None else in_rate
+            total = t_hit * eff_hit + t_miss * eff_miss + t_out * out_rate
+        else:
+            total = t_in * in_rate + t_out * out_rate
+        return total / 1_000_000.0
+
 
 @dataclass
 class RefreshOutcome:

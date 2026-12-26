@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
+from tlmc.accounts.connection_test import probe_api_connection
 from tlmc.accounts.crypto import MasterKeyRing, ensure_master_key
 from tlmc.accounts.login_sessions import (
     LoginSessionManager,
@@ -56,9 +57,12 @@ _SAFE_META_KEYS: tuple[str, ...] = (
     "region",
     "wire_api",
     "models",
+    "pricing",
+    "daily_budget_usd",
+    "weekly_budget_usd",
 )
 _ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_RESERVED_ACCOUNT_NAMES = frozenset({"import-ambient", "refresh-all", "login"})
+_RESERVED_ACCOUNT_NAMES = frozenset({"import-ambient", "refresh-all", "login", "test-connection"})
 _LOGIN_MGR_LOCK = threading.Lock()
 
 
@@ -90,6 +94,21 @@ class AccountDisableBody(_StrictBody):
     reason: str = Field("manual disable", max_length=500)
 
 
+class PricingBody(_StrictBody):
+    input_per_1m_usd: float | None = Field(None, ge=0.0)
+    output_per_1m_usd: float | None = Field(None, ge=0.0)
+    cache_hit_per_1m_usd: float | None = Field(None, ge=0.0)
+    cache_miss_per_1m_usd: float | None = Field(None, ge=0.0)
+
+    def to_clean_dict(self) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for k in ("input_per_1m_usd", "output_per_1m_usd", "cache_hit_per_1m_usd", "cache_miss_per_1m_usd"):
+            v = getattr(self, k)
+            if v is not None:
+                out[k] = float(v)
+        return out
+
+
 class AccountSetLimitsBody(_StrictBody):
     name: str = Field(..., min_length=1, max_length=64)
     roles: list[AccountRole] | None = None
@@ -104,6 +123,9 @@ class AccountSetLimitsBody(_StrictBody):
     base_url: str | None = Field(None, max_length=512)
     region: Literal["cn", "global"] | None = None
     wire_api: Literal["chat_completions", "responses"] | None = None
+    pricing: PricingBody | None = None
+    daily_budget_usd: float | None = Field(None, ge=0.0)
+    weekly_budget_usd: float | None = Field(None, ge=0.0)
 
 
 class AccountRemoveBody(_StrictBody):
@@ -134,6 +156,18 @@ class AccountCreateBody(_StrictBody):
     api_key_env: str | None = Field(None, max_length=64)
     github_id: str | None = Field(None, max_length=128)
     fork_repo: str | None = Field(None, max_length=200)
+    base_url: str | None = Field(None, max_length=512)
+    region: Literal["cn", "global"] | None = None
+    wire_api: Literal["chat_completions", "responses"] | None = None
+    models: list[str] | None = None
+    pricing: PricingBody | None = None
+    daily_budget_usd: float | None = Field(None, ge=0.0)
+    weekly_budget_usd: float | None = Field(None, ge=0.0)
+
+
+class AccountTestConnectionBody(_StrictBody):
+    provider: ProviderId
+    api_key: str = Field(..., min_length=1, max_length=4096)
     base_url: str | None = Field(None, max_length=512)
     region: Literal["cn", "global"] | None = None
     wire_api: Literal["chat_completions", "responses"] | None = None
@@ -265,10 +299,13 @@ def _serialize_account(
     )
     rec = row_to_record(a) if isinstance(a, Account) else a
     compat = pool.compatible_agents_for(rec)
+    is_api_key = rec.is_api_key_account()
+    day_cost_usd, week_cost_usd = pool.hydrate_cost_usd(rec, now) if is_api_key else (0.0, 0.0)
     return {
         "id": str(a.id),
         "name": a.name,
         "provider": rec.provider,
+        "is_api_key": is_api_key,
         "compatible_agents": compat,
         "subject": a.subject,
         "roles": list(a.roles or []),
@@ -284,6 +321,11 @@ def _serialize_account(
         "daily_token_limit": a.daily_token_limit,
         "weekly_token_limit": a.weekly_token_limit,
         "daily_request_limit": a.daily_request_limit,
+        "pricing": rec.pricing(),
+        "daily_budget_usd": rec.daily_budget_usd(),
+        "weekly_budget_usd": rec.weekly_budget_usd(),
+        "day_cost_usd": day_cost_usd,
+        "week_cost_usd": week_cost_usd,
         "day_tokens": d_tok,
         "week_tokens": w_tok,
         "day_requests": d_req,
@@ -293,7 +335,7 @@ def _serialize_account(
         "last_used_at": _iso(a.last_used_at),
         "created_at": _iso(a.created_at),
         "metadata": _safe_metadata(a.metadata_json),
-        "readings": _serialize_readings(readings),
+        "readings": [] if is_api_key else _serialize_readings(readings),
     }
 
 
@@ -647,6 +689,20 @@ def _persist_account_from_entry(
     return _serialize_account(target, pool, now, readings=readings)
 
 
+@register("accounts.test_connection", "write", AccountTestConnectionBody)
+def handle_accounts_test_connection(_ctx: Any, body: AccountTestConnectionBody, _actor: str) -> dict[str, Any]:
+    if body.provider not in ("openai_compat", "anthropic_compat", "gemini_api", "zai", "minimax"):
+        raise ControlError(422, "invalid_body", f"provider {body.provider!r} does not support API key connection testing")
+    return probe_api_connection(
+        body.provider,
+        body.api_key,
+        base_url=body.base_url,
+        wire_api=body.wire_api,
+        region=body.region,
+        models=body.models,
+    )
+
+
 @register("accounts.create", "write", AccountCreateBody)
 def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dict[str, Any]:
     _validate_account_name(body.name)
@@ -677,6 +733,15 @@ def handle_accounts_create(ctx: Any, body: AccountCreateBody, actor: str) -> dic
         )
     except ValueError as exc:
         raise ControlError(422, "invalid_body", str(exc)) from exc
+
+    if body.pricing is not None:
+        clean_pricing = body.pricing.to_clean_dict()
+        if clean_pricing:
+            meta["pricing"] = clean_pricing
+    if body.daily_budget_usd is not None and body.daily_budget_usd > 0:
+        meta["daily_budget_usd"] = float(body.daily_budget_usd)
+    if body.weekly_budget_usd is not None and body.weekly_budget_usd > 0:
+        meta["weekly_budget_usd"] = float(body.weekly_budget_usd)
 
     roles = list(body.roles) if body.roles is not None else default_roles_for(body.provider, has_fork=bool(eff_fork))
     pool = _ensure_pool_with_keyring(ctx)
@@ -884,6 +949,25 @@ def handle_accounts_set_limits(ctx: Any, body: AccountSetLimitsBody, actor: str)
                 meta["wire_api"] = body.wire_api
             else:
                 meta.pop("wire_api", None)
+            meta_changed = True
+        if "pricing" in fields_set:
+            clean_pricing = body.pricing.to_clean_dict() if body.pricing is not None else {}
+            if clean_pricing:
+                meta["pricing"] = clean_pricing
+            else:
+                meta.pop("pricing", None)
+            meta_changed = True
+        if "daily_budget_usd" in fields_set:
+            if body.daily_budget_usd is not None and body.daily_budget_usd > 0:
+                meta["daily_budget_usd"] = float(body.daily_budget_usd)
+            else:
+                meta.pop("daily_budget_usd", None)
+            meta_changed = True
+        if "weekly_budget_usd" in fields_set:
+            if body.weekly_budget_usd is not None and body.weekly_budget_usd > 0:
+                meta["weekly_budget_usd"] = float(body.weekly_budget_usd)
+            else:
+                meta.pop("weekly_budget_usd", None)
             meta_changed = True
         if meta_changed:
             a.metadata_json = meta

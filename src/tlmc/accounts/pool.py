@@ -195,6 +195,34 @@ class AccountPool:
             )
             return int(d_row[0] or 0), int(w_tok or 0), int(d_row[1] or 0)
 
+    def hydrate_cost_usd(self, acct: AccountRecord, now: datetime) -> tuple[float, float]:
+        """Compute (day_cost_usd, week_cost_usd) from AgentRun token usage and account pricing."""
+        if not acct.pricing():
+            return 0.0, 0.0
+        u = now.astimezone(UTC)
+        day_start = datetime(u.year, u.month, u.day, tzinfo=UTC)
+        week_start = day_start - timedelta(days=u.weekday())
+        day_cost = 0.0
+        week_cost = 0.0
+        with session_scope(self.engine) as s:
+            rows = s.execute(
+                select(
+                    AgentRun.started_at,
+                    AgentRun.input_tokens,
+                    AgentRun.output_tokens,
+                    AgentRun.cache_hit_tokens,
+                    AgentRun.cache_miss_tokens,
+                ).where(AgentRun.account_id == acct.id, AgentRun.started_at >= week_start)
+            ).all()
+            for started_at, t_in, t_out, t_hit, t_miss in rows:
+                c = acct.compute_cost_usd(t_in, t_out, t_hit, t_miss)
+                week_cost += c
+                if started_at is not None:
+                    ts = started_at.replace(tzinfo=UTC) if started_at.tzinfo is None else started_at.astimezone(UTC)
+                    if ts >= day_start:
+                        day_cost += c
+        return round(day_cost, 6), round(week_cost, 6)
+
     def get_quota_readings(
         self,
         acct: AccountRecord,
@@ -310,9 +338,10 @@ class AccountPool:
                 continue
             leases_cnt = self.leases.active_count(a.id, now.timestamp())
             usage = self.leases.get_usage(a.id, now, hydrate_fn=lambda aid=a.id: self._hydrate_usage(aid, now))
-            readings = self.get_quota_readings(a)
+            cost_usage = self.hydrate_cost_usd(a, now) if a.is_api_key_account() else (0.0, 0.0)
+            readings = [] if a.is_api_key_account() else self.get_quota_readings(a)
             compat = frozenset(self.compatible_agents_for(a)) if a.provider != "github" else None
-            out.append(CandidateInput(a, readings, leases_cnt, usage, compatible_agents=compat))
+            out.append(CandidateInput(a, readings, leases_cnt, usage, compatible_agents=compat, cost_usage=cost_usage))
         return out
 
     def acquire_agent(
