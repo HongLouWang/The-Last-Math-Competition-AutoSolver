@@ -120,6 +120,8 @@ def sum_token_usage(db: Path, session_id: str, since: datetime) -> TokenUsage:
         output_tokens=res.output_tokens or 0,
         cache_hit_tokens=res.cache_hit_tokens,
         cache_miss_tokens=res.cache_miss_tokens,
+        cache_write_30m_tokens=res.cache_write_30m_tokens,
+        cache_write_12h_tokens=res.cache_write_12h_tokens,
     )
 
 
@@ -345,6 +347,8 @@ class ZCodeRunner:
         tout = stdout_tok.output_tokens
         chit = stdout_tok.cache_hit_tokens
         cmiss = stdout_tok.cache_miss_tokens
+        cw30m = stdout_tok.cache_write_30m_tokens
+        cw12h = stdout_tok.cache_write_12h_tokens
         if session and active_db.exists():
             sel = read_model_selection(active_db, session) or {}
             level = (sel.get("options") or {}).get("reasoningLevel")
@@ -358,7 +362,28 @@ class ZCodeRunner:
                 kind, code = FailureKind.crash, "model_mismatch"
             if tin is None and tout is None:
                 tok = sum_token_usage(active_db, session, res.started_at)
-                tin, tout, chit, cmiss = tok.input_tokens, tok.output_tokens, tok.cache_hit_tokens, tok.cache_miss_tokens
+                tin = tok.input_tokens
+                tout = tok.output_tokens
+                chit = tok.cache_hit_tokens
+                cmiss = tok.cache_miss_tokens
+                cw30m = tok.cache_write_30m_tokens
+                cw12h = tok.cache_write_12h_tokens
         output_text = parsed_out["response"] if isinstance(parsed_out.get("response"), str) else res.stdout
-        return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
-                           output_text, res.started_at, res.ended_at, tin, tout, chit, cmiss)
+        return AgentResult(
+            self.name,
+            args,
+            res.returncode,
+            session,
+            kind,
+            code,
+            reset,
+            output_text,
+            res.started_at,
+            res.ended_at,
+            tin,
+            tout,
+            chit,
+            cmiss,
+            cw30m,
+            cw12h,
+        )

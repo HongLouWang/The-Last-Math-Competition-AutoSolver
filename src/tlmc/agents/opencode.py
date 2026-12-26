@@ -261,4 +261,6 @@ class OpenCodeRunner:
             tok.output_tokens,
             tok.cache_hit_tokens,
             tok.cache_miss_tokens,
+            tok.cache_write_30m_tokens,
+            tok.cache_write_12h_tokens,
         )

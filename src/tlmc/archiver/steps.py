@@ -25,6 +25,8 @@ class Step:
     output_tokens: int | None = None
     cache_hit_tokens: int | None = None
     cache_miss_tokens: int | None = None
+    cache_write_30m_tokens: int | None = None
+    cache_write_12h_tokens: int | None = None
 
 
 def _dump(value) -> str:
@@ -56,6 +58,8 @@ def _finish(steps: list[Step]) -> list[Step]:
                     output_tokens=st.output_tokens,
                     cache_hit_tokens=st.cache_hit_tokens,
                     cache_miss_tokens=st.cache_miss_tokens,
+                    cache_write_30m_tokens=st.cache_write_30m_tokens,
+                    cache_write_12h_tokens=st.cache_write_12h_tokens,
                 )
             )
     return out
@@ -107,6 +111,8 @@ def zcode_steps(parts: list[dict]) -> list[Step]:
                     target.output_tokens = tok.output_tokens
                     target.cache_hit_tokens = tok.cache_hit_tokens
                     target.cache_miss_tokens = tok.cache_miss_tokens
+                    target.cache_write_30m_tokens = tok.cache_write_30m_tokens
+                    target.cache_write_12h_tokens = tok.cache_write_12h_tokens
                 if target.duration_ms is None and turn_start_ms is not None and isinstance(tc, (int, float)) and tc >= turn_start_ms:
                     target.duration_ms = int(tc - turn_start_ms)
             turn_start_ms = None
@@ -165,14 +171,14 @@ def agy_steps(transcript: Path) -> list[Step]:
                         if next_ts is not None and next_ts >= ts:
                             target.duration_ms = int((next_ts - ts).total_seconds() * 1000)
                             break
-                in_tok = d.get("input_tokens") if isinstance(d.get("input_tokens"), int) else None
-                out_tok = d.get("output_tokens") if isinstance(d.get("output_tokens"), int) else None
-                hit_tok = d.get("cache_read_tokens") if isinstance(d.get("cache_read_tokens"), int) else None
-                if in_tok is not None or out_tok is not None:
-                    target.input_tokens = (in_tok + hit_tok) if (in_tok is not None and hit_tok is not None) else in_tok
-                    target.output_tokens = out_tok
-                    target.cache_hit_tokens = hit_tok
-                    target.cache_miss_tokens = in_tok if hit_tok is not None else None
+                tok = parse_usage_tokens(d, input_includes_cache=False)
+                if tok.input_tokens is not None or tok.output_tokens is not None:
+                    target.input_tokens = tok.input_tokens
+                    target.output_tokens = tok.output_tokens
+                    target.cache_hit_tokens = tok.cache_hit_tokens
+                    target.cache_miss_tokens = tok.cache_miss_tokens
+                    target.cache_write_30m_tokens = tok.cache_write_30m_tokens
+                    target.cache_write_12h_tokens = tok.cache_write_12h_tokens
             steps.extend(turn)
         elif d.get("content"):
             text = _dump(d["content"])

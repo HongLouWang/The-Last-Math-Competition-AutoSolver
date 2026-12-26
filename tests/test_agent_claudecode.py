@@ -115,9 +115,18 @@ def test_claudecode_runner_records_anthropic_cache_hit_and_miss_tokens(tmp_path:
         runner=lambda args, **kw: CmdResult(args, 0, json.dumps(payload), "", False, False, now, now),
     ).run(AgentRequest("prover", "p", tmp_path, 60))
     assert res.ok
-    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
-        25,
+    assert (
+        res.input_tokens,
+        res.output_tokens,
+        res.cache_hit_tokens,
+        res.cache_miss_tokens,
+        res.cache_write_30m_tokens,
+        res.cache_write_12h_tokens,
+    ) == (
+        6225,
         180,
         5000,
-        1225,
+        25,
+        0,
+        1200,
     )

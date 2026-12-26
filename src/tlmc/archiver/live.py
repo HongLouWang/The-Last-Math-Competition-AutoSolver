@@ -29,6 +29,8 @@ class LiveTrace:
     output_tokens: int | None = None
     cache_hit_tokens: int | None = None
     cache_miss_tokens: int | None = None
+    cache_write_30m_tokens: int | None = None
+    cache_write_12h_tokens: int | None = None
 
 
 def _since_ms(since: datetime | None) -> int:
@@ -154,7 +156,7 @@ def read_live_trace(
     """Best-effort, read-only extraction of steps for an active or unarchived AgentRun."""
     cwd = Path(run.cwd) if run.cwd else None
     sbx_home = (
-        resolve_sandbox_home(roots.accounts_base, run.account_provider, run.account_id, run.agent)
+        resolve_sandbox_home(roots.accounts_base, run.provider_id, run.account_id, run.agent)
         if (run.account_id and roots.accounts_base)
         else None
     )
@@ -187,6 +189,8 @@ def read_live_trace(
                         output_tokens=tok.output_tokens,
                         cache_hit_tokens=tok.cache_hit_tokens,
                         cache_miss_tokens=tok.cache_miss_tokens,
+                        cache_write_30m_tokens=tok.cache_write_30m_tokens,
+                        cache_write_12h_tokens=tok.cache_write_12h_tokens,
                     )
             return LiveTrace(session_id=run.session_id)
 
@@ -214,6 +218,8 @@ def read_live_trace(
                         output_tokens=tok.output_tokens,
                         cache_hit_tokens=tok.cache_hit_tokens,
                         cache_miss_tokens=tok.cache_miss_tokens,
+                        cache_write_30m_tokens=tok.cache_write_30m_tokens,
+                        cache_write_12h_tokens=tok.cache_write_12h_tokens,
                     )
             steps = []
             for path in _matching_cli_outs(log_dir, "opencode", run.started_at):

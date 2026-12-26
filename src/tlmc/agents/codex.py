@@ -149,6 +149,21 @@ class CodexRunner:
                 kind, code = FailureKind.rate_limit, "codex_rate_limit"
             elif res.returncode != 0:
                 kind, code = FailureKind.crash, f"exit_{res.returncode}"
-        return AgentResult(self.name, args, res.returncode, session, kind, code, reset,
-                           output, res.started_at, res.ended_at, tok.input_tokens, tok.output_tokens,
-                           tok.cache_hit_tokens, tok.cache_miss_tokens)
+        return AgentResult(
+            self.name,
+            args,
+            res.returncode,
+            session,
+            kind,
+            code,
+            reset,
+            output,
+            res.started_at,
+            res.ended_at,
+            tok.input_tokens,
+            tok.output_tokens,
+            tok.cache_hit_tokens,
+            tok.cache_miss_tokens,
+            tok.cache_write_30m_tokens,
+            tok.cache_write_12h_tokens,
+        )

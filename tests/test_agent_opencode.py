@@ -116,9 +116,18 @@ def test_opencode_runner_records_cache_hit_and_miss_tokens(tmp_path: Path):
         runner=lambda args, **kw: CmdResult(args, 0, jsonl, "", False, False, now, now)
     ).run(AgentRequest("prover", "prove", tmp_path, 60))
     assert res.ok
-    assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
-        1050,
+    assert (
+        res.input_tokens,
+        res.output_tokens,
+        res.cache_hit_tokens,
+        res.cache_miss_tokens,
+        res.cache_write_30m_tokens,
+        res.cache_write_12h_tokens,
+    ) == (
+        3550,
         200,
         2800,
-        750,
+        250,
+        0,
+        500,
     )

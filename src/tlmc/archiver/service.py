@@ -103,7 +103,7 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
     tag = f"run-{run.id}"
     cwd = Path(run.cwd) if run.cwd else None
     sbx_home = (
-        resolve_sandbox_home(roots.accounts_base, run.account_provider, acct_id, run.agent)
+        resolve_sandbox_home(roots.accounts_base, run.provider_id, acct_id, run.agent)
         if (acct_id and roots.accounts_base)
         else None
     )
@@ -206,6 +206,8 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
                 output_tokens=st.output_tokens,
                 cache_hit_tokens=st.cache_hit_tokens,
                 cache_miss_tokens=st.cache_miss_tokens,
+                cache_write_30m_tokens=st.cache_write_30m_tokens,
+                cache_write_12h_tokens=st.cache_write_12h_tokens,
             )
             for i, st in enumerate(steps)
         )
