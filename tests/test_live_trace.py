@@ -51,6 +51,11 @@ def live_env(tmp_path: Path):
                 kind VARCHAR(16) NOT NULL,
                 content TEXT NOT NULL,
                 ts DATETIME,
+                duration_ms INTEGER,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cache_hit_tokens INTEGER,
+                cache_miss_tokens INTEGER,
                 tsv TEXT
             )
             """
@@ -81,7 +86,17 @@ def _create_zcode_db(db_path: Path, session_id: str, cwd: Path, now_ms: int) -> 
         )
         c.execute(
             "insert into part values (?, ?, ?, ?, ?)",
-            ("p1", "m1", session_id, now_ms + 10, json.dumps({"type": "reasoning", "text": "Checking Lean lemma"})),
+            ("p0", "m1", session_id, now_ms, json.dumps({"type": "step-start"})),
+        )
+        c.execute(
+            "insert into part values (?, ?, ?, ?, ?)",
+            (
+                "p1",
+                "m1",
+                session_id,
+                now_ms + 10,
+                json.dumps({"type": "reasoning", "text": "Checking Lean lemma", "time": {"start": now_ms + 10, "end": now_ms + 1510}}),
+            ),
         )
         c.execute(
             "insert into part values (?, ?, ?, ?, ?)",
@@ -89,12 +104,16 @@ def _create_zcode_db(db_path: Path, session_id: str, cwd: Path, now_ms: int) -> 
                 "p2",
                 "m1",
                 session_id,
-                now_ms + 20,
+                now_ms + 1520,
                 json.dumps(
                     {
                         "type": "tool",
                         "tool": "bash",
-                        "state": {"input": {"cmd": "lake build"}, "output": "Build completed"},
+                        "state": {
+                            "input": {"cmd": "lake build"},
+                            "output": "Build completed",
+                            "time": {"start": now_ms + 1520, "end": now_ms + 2320},
+                        },
                     }
                 ),
             ),
@@ -105,8 +124,8 @@ def _create_zcode_db(db_path: Path, session_id: str, cwd: Path, now_ms: int) -> 
                 "p3",
                 "m1",
                 session_id,
-                now_ms + 30,
-                json.dumps({"type": "step-finish", "tokens": {"input": 120, "output": 45}}),
+                now_ms + 2330,
+                json.dumps({"type": "step-finish", "tokens": {"input": 120, "output": 45, "cache": {"read": 80, "write": 0}}}),
             ),
         )
 
@@ -164,6 +183,13 @@ def test_ctx_live_zcode_trace_discovers_session_and_streams_steps(live_env, tmp_
     assert steps_resp["run"]["live"] is True
     assert [st["kind"] for st in steps_resp["items"]] == ["thinking", "tool_call", "tool_result"]
     assert "Checking Lean lemma" in steps_resp["items"][0]["content"]
+    assert steps_resp["items"][0]["duration_ms"] == 1500
+    assert steps_resp["items"][0]["input_tokens"] == 120
+    assert steps_resp["items"][0]["output_tokens"] == 45
+    assert steps_resp["items"][0]["cache_hit_tokens"] == 80
+    assert steps_resp["items"][0]["cache_miss_tokens"] == 40
+    assert steps_resp["items"][2]["duration_ms"] == 800
+    assert steps_resp["items"][2]["input_tokens"] is None
 
     filtered = steps_action.handler(live_env, steps_action.model(run_id=49, kind="tool_call"), "test")
     assert filtered["total"] == 1

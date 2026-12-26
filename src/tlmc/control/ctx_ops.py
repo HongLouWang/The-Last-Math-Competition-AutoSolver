@@ -226,6 +226,11 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
                             "content": content,
                             "truncated": truncated,
                             "ts": _iso(st.ts),
+                            "duration_ms": st.duration_ms,
+                            "input_tokens": st.input_tokens,
+                            "output_tokens": st.output_tokens,
+                            "cache_hit_tokens": st.cache_hit_tokens,
+                            "cache_miss_tokens": st.cache_miss_tokens,
                         }
                     )
                 run_payload = _serialize_run(run, acct_name, prob_id, len(lt.steps), live=True, live_trace=lt)
@@ -252,6 +257,11 @@ def handle_ctx_steps(ctx: Any, body: CtxStepsBody, _actor: str) -> dict[str, Any
                     "content": content,
                     "truncated": truncated,
                     "ts": _iso(step.ts),
+                    "duration_ms": step.duration_ms,
+                    "input_tokens": step.input_tokens,
+                    "output_tokens": step.output_tokens,
+                    "cache_hit_tokens": step.cache_hit_tokens,
+                    "cache_miss_tokens": step.cache_miss_tokens,
                 }
             )
         run_payload = _serialize_run(run, acct_name, prob_id, run_step_count)

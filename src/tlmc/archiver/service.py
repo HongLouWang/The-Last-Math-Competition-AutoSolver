@@ -194,8 +194,21 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
             digest, size = _sha256(path)
             s.add(Artifact(task_id=run.task_id, agent_run_id=run_id, kind=kind, path=str(path),
                            sha256=digest, bytes=size))
-        s.add_all(AgentStep(agent_run_id=run_id, step_idx=i, kind=st.kind, content=st.content, ts=st.ts)
-                  for i, st in enumerate(steps))
+        s.add_all(
+            AgentStep(
+                agent_run_id=run_id,
+                step_idx=i,
+                kind=st.kind,
+                content=st.content,
+                ts=st.ts,
+                duration_ms=st.duration_ms,
+                input_tokens=st.input_tokens,
+                output_tokens=st.output_tokens,
+                cache_hit_tokens=st.cache_hit_tokens,
+                cache_miss_tokens=st.cache_miss_tokens,
+            )
+            for i, st in enumerate(steps)
+        )
         r = s.get(AgentRun, run_id)
         r.archived, r.archive_path = True, str(base)
     return len(files)

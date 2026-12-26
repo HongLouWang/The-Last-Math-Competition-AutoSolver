@@ -214,6 +214,11 @@ class AgentStep(Base):
     kind: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
     ts: Mapped[datetime | None] = mapped_column(TS)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_hit_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_miss_tokens: Mapped[int | None] = mapped_column(BigInteger)
     tsv: Mapped[str] = mapped_column(
         TSVECTOR, Computed("to_tsvector('simple', coalesce(content, ''))", persisted=True)
     )

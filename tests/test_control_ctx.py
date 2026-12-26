@@ -40,6 +40,11 @@ def ctx_env():
                 kind VARCHAR(16) NOT NULL,
                 content TEXT NOT NULL,
                 ts DATETIME,
+                duration_ms INTEGER,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cache_hit_tokens INTEGER,
+                cache_miss_tokens INTEGER,
                 tsv TEXT
             )
             """
