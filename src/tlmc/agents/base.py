@@ -127,10 +127,11 @@ def parse_usage_tokens(usage: dict | None, *, input_includes_cache: bool | None 
 
     if raw_hit is not None:
         hit = raw_hit
-        if input_includes_cache is False:
+        if input_includes_cache is False or (input_includes_cache is None and tin is not None and tin < hit):
             miss = tin
-        else:
-            miss = max(0, tin - hit) if tin is not None else None
+            total_in = (tin + hit) if tin is not None else hit
+            return TokenUsage(total_in, tout, hit, miss)
+        miss = max(0, tin - hit) if tin is not None else None
         return TokenUsage(tin, tout, hit, miss)
 
     return TokenUsage(tin, tout, None, None)

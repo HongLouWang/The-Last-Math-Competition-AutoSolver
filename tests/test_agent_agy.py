@@ -55,10 +55,10 @@ def test_agy_records_cache_hit_and_miss_tokens(tmp_path: Path):
         AgentRequest("reviewer", "review", tmp_path, 3600)
     )
     assert (res.input_tokens, res.output_tokens, res.cache_hit_tokens, res.cache_miss_tokens) == (
-        12993,
+        22993,
         121,
         10000,
-        2993,
+        12993,
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,8 @@ from pathlib import Path
 from tlmc.agents.base import parse_usage_tokens
 
 MAX_CHARS = 200_000  # keeps each tsvector far below PostgreSQL's 1 MB limit
+_CREATED_AT_RE = re.compile(r"^Created At:\s*(\S+)", re.MULTILINE)
+_COMPLETED_AT_RE = re.compile(r"^Completed At:\s*(\S+)", re.MULTILINE)
 
 
 @dataclass
@@ -121,14 +124,30 @@ def _parse_ts(value: str | None) -> datetime | None:
         return None
 
 
+def _content_duration_ms(content: str) -> int | None:
+    m_start = _CREATED_AT_RE.search(content)
+    m_end = _COMPLETED_AT_RE.search(content)
+    if not m_start or not m_end:
+        return None
+    t_start = _parse_ts(m_start.group(1))
+    t_end = _parse_ts(m_end.group(1))
+    if t_start is not None and t_end is not None and t_end >= t_start:
+        return int((t_end - t_start).total_seconds() * 1000)
+    return None
+
+
 def agy_steps(transcript: Path) -> list[Step]:
-    steps: list[Step] = []
+    events: list[tuple[dict, datetime | None]] = []
     for line in transcript.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             d = json.loads(line)
         except json.JSONDecodeError:
             continue
-        ts = _parse_ts(d.get("created_at"))
+        if isinstance(d, dict):
+            events.append((d, _parse_ts(d.get("created_at"))))
+
+    steps: list[Step] = []
+    for idx, (d, ts) in enumerate(events):
         typ = d.get("type")
         if typ == "USER_INPUT":
             steps.append(Step("text", "[user] " + _dump(d.get("content") or ""), ts))
@@ -139,17 +158,24 @@ def agy_steps(transcript: Path) -> list[Step]:
             ]
             for call in d.get("tool_calls") or []:
                 turn.append(Step("tool_call", f"{call.get('name')} {_dump(call.get('args'))}", ts))
-            in_tok = d.get("input_tokens") if isinstance(d.get("input_tokens"), int) else None
-            out_tok = d.get("output_tokens") if isinstance(d.get("output_tokens"), int) else None
-            hit_tok = d.get("cache_read_tokens") if isinstance(d.get("cache_read_tokens"), int) else None
-            if in_tok is not None or out_tok is not None:
-                target = next((s for s in turn if s.content.strip()), None)
-                if target is not None:
+            target = next((s for s in turn if s.content.strip()), None)
+            if target is not None:
+                if ts is not None:
+                    for _, next_ts in events[idx + 1 :]:
+                        if next_ts is not None and next_ts >= ts:
+                            target.duration_ms = int((next_ts - ts).total_seconds() * 1000)
+                            break
+                in_tok = d.get("input_tokens") if isinstance(d.get("input_tokens"), int) else None
+                out_tok = d.get("output_tokens") if isinstance(d.get("output_tokens"), int) else None
+                hit_tok = d.get("cache_read_tokens") if isinstance(d.get("cache_read_tokens"), int) else None
+                if in_tok is not None or out_tok is not None:
                     target.input_tokens = (in_tok + hit_tok) if (in_tok is not None and hit_tok is not None) else in_tok
                     target.output_tokens = out_tok
                     target.cache_hit_tokens = hit_tok
                     target.cache_miss_tokens = in_tok if hit_tok is not None else None
             steps.extend(turn)
         elif d.get("content"):
-            steps.append(Step("tool_result", _dump(d["content"]), ts))
+            text = _dump(d["content"])
+            dur = _content_duration_ms(text)
+            steps.append(Step("tool_result", text, ts, duration_ms=dur))
     return _finish(steps)

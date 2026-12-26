@@ -113,7 +113,7 @@ class AgyRunner:
             )
         parsed = parse_print_result(res.stdout)
         session = parsed.get("conversation_id") if parsed else None
-        tok = parse_usage_tokens((parsed or {}).get("usage"), input_includes_cache=True)
+        tok = parse_usage_tokens((parsed or {}).get("usage"), input_includes_cache=False)
         kind = code = reset = None
         if res.interrupted:
             kind = FailureKind.interrupted
