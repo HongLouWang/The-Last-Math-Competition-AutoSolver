@@ -33,6 +33,8 @@ def test_init_workspace_creates_safe_config_and_0600_secrets(tmp_path: Path):
     sec = load_secrets(res.secrets_path)
     assert sec.account_master_key is not None
     assert len(sec.account_master_key.get_secret_value()) >= 40
+    assert sec.control_hmac_key is not None
+    assert len(bytes.fromhex(sec.control_hmac_key.get_secret_value())) == 32
 
     # Idempotent without --force
     res2 = init_workspace(tmp_path, github_id="bob")

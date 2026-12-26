@@ -43,6 +43,7 @@ def test_compose_has_init_and_loopback_postgres_binding():
     assert "init: true" in compose
     assert "127.0.0.1:" in compose
     assert "TLMC_AUTOSTART: ${TLMC_AUTOSTART:-0}" in compose
+    assert "TLMC_CONTROL_HMAC_KEY: ${TLMC_CONTROL_HMAC_KEY:-}" in compose
     assert "PGDATA: /var/lib/postgresql/data/pgdata" in compose
 
 
@@ -59,9 +60,12 @@ def test_standalone_infra_and_app_compose_files():
     assert "TLMC_PG_HOST:" in app_compose
     assert "TLMC_REDIS_URL:" in app_compose
     assert "TLMC_REDIS_HOST:" in app_compose
+    assert "TLMC_CONTROL_HMAC_KEY: ${TLMC_CONTROL_HMAC_KEY:-}" in app_compose
 
     dash_compose = (root / "docker" / "compose.dashboard.yaml").read_text(encoding="utf-8")
     assert "FRONTEND_BACKEND_UPSTREAM:" in dash_compose
+    assert "TLMC_CONTROL_HMAC_KEY: ${TLMC_CONTROL_HMAC_KEY:-}" in dash_compose
+    assert "DASHBOARD_ACCESS_KEY_HASH: ${DASHBOARD_ACCESS_KEY_HASH:-}" in dash_compose
     assert "127.0.0.1:${DASHBOARD_PORT:-8011}:8011" in dash_compose
     assert "127.0.0.1:${FRONTEND_PORT:-8012}:8012" in dash_compose
 

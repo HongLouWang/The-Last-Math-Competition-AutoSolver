@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import sys
 from collections.abc import Callable
@@ -93,6 +94,7 @@ def init_workspace(
         if redis_url and redis_url.strip():
             sk_data["redis_url"] = redis_url.strip()
         sk_data["account_master_key"] = generate_master_key()
+        sk_data["control_hmac_key"] = secrets.token_hex(32)
         atomic_write_0600(sk_dst, json.dumps(sk_data, indent=2) + "\n")
         sk_created = True
 

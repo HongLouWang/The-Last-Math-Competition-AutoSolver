@@ -184,16 +184,65 @@ gen_fernet_key() {
   fi
 }
 
+gen_hex32() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import secrets; print(secrets.token_hex(32))'
+  else
+    openssl rand -hex 32
+  fi
+}
+
+resolve_existing_control_key() {
+  python3 - "$ROOT_DIR/.env" "$ROOT_DIR/SK/sk.json" <<'PY'
+import json, pathlib, sys
+
+def valid_hex32(val: str) -> bool:
+    s = (val or "").strip()
+    if not s or "CHANGE_ME" in s:
+        return False
+    try:
+        return len(bytes.fromhex(s)) >= 32
+    except ValueError:
+        return False
+
+env_p, sk_p = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+if env_p.is_file():
+    for line in env_p.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s.startswith("TLMC_CONTROL_HMAC_KEY="):
+            v = s.split("=", 1)[1].strip()
+            if valid_hex32(v):
+                print(v)
+                sys.exit(0)
+if sk_p.is_file():
+    try:
+        data = json.loads(sk_p.read_text(encoding="utf-8"))
+        v = str(data.get("control_hmac_key") or "").strip()
+        if valid_hex32(v):
+            print(v)
+            sys.exit(0)
+    except Exception:
+        pass
+PY
+}
+
 ensure_env_file() {
+  local ctl_key
+  ctl_key="$(resolve_existing_control_key)"
+  if [ -z "$ctl_key" ]; then
+    ctl_key="$(gen_hex32)"
+  fi
+
   if [ ! -f "$ROOT_DIR/.env" ]; then
     cp "$ROOT_DIR/.env.example" "$ROOT_DIR/.env"
     chmod 0600 "$ROOT_DIR/.env"
-    python3 - "$ROOT_DIR/.env" "$(gen_token)" "$(gen_token)" "$(gen_fernet_key)" "$(gen_token)" <<'PY'
+    python3 - "$ROOT_DIR/.env" "$(gen_token)" "$(gen_token)" "$(gen_fernet_key)" "$(gen_token)" "$ctl_key" <<'PY'
 import pathlib, sys
 env_path = pathlib.Path(sys.argv[1])
-pg_pw, redis_pw, master_key, dj_key = sys.argv[2:6]
+pg_pw, redis_pw, master_key, dj_key, ctl_key = sys.argv[2:7]
 lines = env_path.read_text(encoding="utf-8").splitlines()
 out = []
+seen_ctl = False
 for line in lines:
     if line.startswith("TLMC_PG_PASSWORD="):
         out.append(f"TLMC_PG_PASSWORD={pg_pw}")
@@ -201,14 +250,46 @@ for line in lines:
         out.append(f"TLMC_REDIS_PASSWORD={redis_pw}")
     elif line.startswith("TLMC_ACCOUNT_MASTER_KEY="):
         out.append(f"TLMC_ACCOUNT_MASTER_KEY={master_key}")
+    elif line.startswith("TLMC_CONTROL_HMAC_KEY="):
+        out.append(f"TLMC_CONTROL_HMAC_KEY={ctl_key}")
+        seen_ctl = True
     elif line.startswith("DJANGO_SECRET_KEY="):
         out.append(f"DJANGO_SECRET_KEY={dj_key}")
     else:
         out.append(line)
+if not seen_ctl:
+    out.append(f"TLMC_CONTROL_HMAC_KEY={ctl_key}")
 env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 PY
     echo "[deploy] Created .env (0600) with generated random credentials"
+  else
+    python3 - "$ROOT_DIR/.env" "$ctl_key" <<'PY'
+import pathlib, sys
+env_path = pathlib.Path(sys.argv[1])
+ctl_key = sys.argv[2]
+lines = env_path.read_text(encoding="utf-8").splitlines()
+out = []
+changed = False
+seen_ctl = False
+for line in lines:
+    if line.startswith("TLMC_CONTROL_HMAC_KEY="):
+        seen_ctl = True
+        cur = line.split("=", 1)[1].strip()
+        if not cur or "CHANGE_ME" in cur:
+            out.append(f"TLMC_CONTROL_HMAC_KEY={ctl_key}")
+            changed = True
+        else:
+            out.append(line)
+    else:
+        out.append(line)
+if not seen_ctl:
+    out.append(f"TLMC_CONTROL_HMAC_KEY={ctl_key}")
+    changed = True
+if changed:
+    env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
   fi
+  SHARED_CONTROL_HMAC_KEY="$ctl_key"
 
   if [ -n "$PG_URL" ] || [ -n "$REDIS_URL" ]; then
     python3 - "$ROOT_DIR/.env" "$PG_URL" "$REDIS_URL" <<'PY'
@@ -246,12 +327,13 @@ ensure_app_files() {
   if [ ! -f "$ROOT_DIR/SK/sk.json" ] && [ -z "${TLMC_SECRETS:-}" ]; then
     cp "$ROOT_DIR/SK/sk.json.example" "$ROOT_DIR/SK/sk.json"
     chmod 0600 "$ROOT_DIR/SK/sk.json"
-    python3 - "$ROOT_DIR/SK/sk.json" "$(gen_fernet_key)" "$PG_URL" "$REDIS_URL" <<'PY'
+    python3 - "$ROOT_DIR/SK/sk.json" "$(gen_fernet_key)" "$SHARED_CONTROL_HMAC_KEY" "$PG_URL" "$REDIS_URL" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
-master_key, pg_url, redis_url = sys.argv[2:5]
+master_key, ctl_key, pg_url, redis_url = sys.argv[2:6]
 data = json.loads(p.read_text(encoding="utf-8"))
 data["account_master_key"] = master_key
+data["control_hmac_key"] = ctl_key
 if pg_url:
     data["pg_url"] = pg_url
 if redis_url:
@@ -259,6 +341,31 @@ if redis_url:
 p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
     echo "[deploy] Created SK/sk.json (0600)"
+  fi
+  if [ "$DASHBOARD" = "yes" ]; then
+    local dash_sk_dir="$ROOT_DIR/The-Last-Math-Competition-AutoSolver-Dashboard-Server/SK"
+    if [ -f "$dash_sk_dir/sk.json.example" ] && [ ! -f "$dash_sk_dir/sk.json" ]; then
+      cp "$dash_sk_dir/sk.json.example" "$dash_sk_dir/sk.json"
+      python3 - "$dash_sk_dir/sk.json" "$(gen_token)" "$SHARED_CONTROL_HMAC_KEY" "$PG_URL" "$REDIS_URL" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+dj_key, ctl_key, pg_url, redis_url = sys.argv[2:6]
+data = json.loads(p.read_text(encoding="utf-8"))
+data["Django_Secret_Key"] = dj_key
+data["control_hmac_key"] = ctl_key
+if pg_url:
+    data["pg_url"] = pg_url
+if redis_url:
+    data["redis_url"] = redis_url
+p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+      chmod 0640 "$dash_sk_dir/sk.json"
+      if [ "$(id -u)" -eq 0 ]; then
+        chgrp 1000 "$dash_sk_dir" "$dash_sk_dir/sk.json" 2>/dev/null || true
+        chmod 0750 "$dash_sk_dir" 2>/dev/null || true
+      fi
+      echo "[deploy] Created Dashboard-Server/SK/sk.json (0640)"
+    fi
   fi
   if [ "$AUTOSTART" -eq 1 ]; then
     touch "$ROOT_DIR/var/autostart"
@@ -353,4 +460,8 @@ fi
 compose_cmd up -d
 
 echo "[deploy] TLMC AutoSolver stack is up (mode=$MODE, dashboard=$DASHBOARD)."
+if [ "$DASHBOARD" = "yes" ]; then
+  echo "[deploy] To create/rotate the Dashboard browser login access key, run:"
+  echo "         docker compose -f compose.yaml -f docker/compose.dashboard.yaml run --rm -v \"$ROOT_DIR/The-Last-Math-Competition-AutoSolver-Dashboard-Server/SK:/run/secrets\" dashboard python manage.py set_access_key && docker compose -f compose.yaml -f docker/compose.dashboard.yaml restart dashboard"
+fi
 echo "[deploy] Check status: ./scripts/deploy.sh --help or docker compose ps"

@@ -7,7 +7,7 @@ useDefault = true
 description = "Allowlist dummy fixture values in planning docs"
 regexTarget = "line"
 paths = [
-  '''^docs/plans/2026-12-23-C-dashboard-server-and-frontend\.md$''',
+  '''^docs/archive/plans/2026-12-23-C-dashboard-server-and-frontend\.md$''',
 ]
 regexes = [
   '''key="abc123456789"''',

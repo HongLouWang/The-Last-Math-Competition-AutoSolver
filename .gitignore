@@ -250,7 +250,9 @@ AGENTS.local.md
 compose.override.yaml
 docker-compose.override.yml
 
-/net-commander
+# Local scratch captures and export outputs
+/captures/
+/out/
 
 # macOS
 .DS_Store
