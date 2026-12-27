@@ -3,7 +3,7 @@
 [中文版](./2026-12-27-dashboard-mcp-server-design.zh-CN.md)
 
 - **Date:** 2026-12-27
-- **Status:** Draft (Approved in Brainstorming; Pending Spec Review)
+- **Status:** Implemented (Current)
 - **Builds On:**
   - `docs/design/2026-12-23-dashboard-control-and-pr-rework-design.md`
   - `docs/design/2026-12-25-dashboard-v2-fullstack-completion-design.md`

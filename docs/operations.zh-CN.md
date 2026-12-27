@@ -335,3 +335,24 @@ AutoSolver 本身**不暴露任何 HTTP 服务**。Dashboard Server 通过签名
    user tlmc_dashboard on >STRONG_PASSWORD ~tlmc:ctl:* -@all +xadd +blpop +ping
    ```
 3. 本地验证连通性：`tlmc control call status '{}'`。
+
+### 4.3 Dashboard Streamable HTTP MCP 服务器（`/mcp`）
+
+`Dashboard-Server` 原生内置了无状态 **Streamable HTTP MCP 服务器**，挂载于 `/mcp`（及 `/mcp/`），复用同一条签名 Redis Streams 控制通道暴露 **76 个 1:1 扁平工具**（36 个只读 + 40 个写操作）及只读 `tlmc://*` 资源，无需客户端本地桥接或额外防火墙端口，且在多 Worker Uvicorn 与 Apache `mod_proxy_http` 反代下稳定运行。
+
+- **客户端接入配置（Antigravity / Claude Code / Cursor）**：
+  ```json
+  {
+    "mcpServers": {
+      "tlmc": {
+        "type": "http",
+        "url": "https://<YOUR_SERVER_HOST>/mcp",
+        "headers": {
+          "Authorization": "Bearer <YOUR_ACCESS_KEY_OR_SESSION_TOKEN>"
+        }
+      }
+    }
+  }
+  ```
+- **双模 Bearer 鉴权**：同时支持 30 天滑动 `Session` 令牌（审计操作者记为 `mcp:session-<id>`）与静态 `Access Key`（审计操作者记为 `mcp:access-key`，受 `LoginAttempt` 每分钟每 IP 5 次失败限流及 5 分钟进程内 SHA-256 摘要校验缓存保护）。
+- **审计检索**：全部 40 个 MCP 写工具均在递归脱敏凭证后写入 `AuditLog`（`method="MCP"`、`path="/mcp/<tool_name>"`）。可通过 `GET /api/v1/audit-logs?method=MCP` 或 `audit_logs_list` 工具按 `method=MCP` 过滤查看。完整工具与资源清单见 [2026-12-27-dashboard-mcp-server-design.zh-CN.md](./design/2026-12-27-dashboard-mcp-server-design.zh-CN.md)。

@@ -46,7 +46,7 @@ Services run under supervisord (`docker/supervisord.conf`, symlinked at `deploy/
 | resumer | `tlmc run resumer` | Every 60 s: restarts crashed tasks, resumes `PAUSED_QUOTA` / `PAUSED_MANUAL` tasks, retries pending submissions |
 | pr-tracker | `tlmc run pr-tracker` | Polls submitted PRs; calls `src/tlmc/hooks.py` when merged or closed |
 | pr-rework | `tlmc run pr-rework` | Detects rejected PRs, summarizes actionable feedback, and spawns rework tasks |
-| control | `tlmc run control` | Handles signed Redis Streams RPC (`tlmc:ctl:*`) for Dashboard / Terminal clients |
+| control | `tlmc run control` | Handles signed Redis Streams RPC (`tlmc:ctl:*`) for Dashboard / Terminal clients and the Dashboard Server's built-in stateless Streamable HTTP MCP server at `/mcp` (76 1:1 tools + `tlmc://*` resources) |
 | archiver | `tlmc run archiver` | Consumes `tlmc:archive:queue`, archives agent context and builds the full-text index |
 | worker | `tlmc worker <task_id>` | One task state machine: prover → deterministic checks → reviewer → submit |
 | triage | `tlmc triage-batch` | Cheap batch assessment of problems into `problems.triage_score` |

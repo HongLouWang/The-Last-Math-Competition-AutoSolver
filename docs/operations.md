@@ -368,3 +368,24 @@ RPC (`tlmc:ctl:*`):
    user tlmc_dashboard on >STRONG_PASSWORD ~tlmc:ctl:* -@all +xadd +blpop +ping
    ```
 3. Verify locally with `tlmc control call status '{}'`.
+
+### 4.3 Dashboard Streamable HTTP MCP Server (`/mcp`)
+
+`Dashboard-Server` also embeds a stateless **Streamable HTTP MCP server** at `/mcp` (and `/mcp/`) that exposes **76 1:1 flat tools** (36 read + 40 write) and read-only `tlmc://*` resources over the same signed Redis Streams control channel, requiring no local wrapper or extra ports and working safely across multi-worker Uvicorn and Apache `mod_proxy_http`.
+
+- **Client setup (Antigravity / Claude Code / Cursor):**
+  ```json
+  {
+    "mcpServers": {
+      "tlmc": {
+        "type": "http",
+        "url": "https://<YOUR_SERVER_HOST>/mcp",
+        "headers": {
+          "Authorization": "Bearer <YOUR_ACCESS_KEY_OR_SESSION_TOKEN>"
+        }
+      }
+    }
+  }
+  ```
+- **Dual Bearer Auth:** Accepts either a 30-day sliding `Session` token (`mcp:session-<id>`) or the static `Access Key` (`mcp:access-key`, protected by `LoginAttempt` 5-failures/minute/IP rate limiting and a 5-minute process-local SHA-256 verification cache).
+- **Audit Trail:** All 40 MCP write tools write secret-redacted entries to `AuditLog` with `method="MCP"` and `path="/mcp/<tool_name>"`. Filter MCP activity via `GET /api/v1/audit-logs?method=MCP` or the `audit_logs_list` tool. See [2026-12-27-dashboard-mcp-server-design.md](./design/2026-12-27-dashboard-mcp-server-design.md) for the full tool & resource catalog.

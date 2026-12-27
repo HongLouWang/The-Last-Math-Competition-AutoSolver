@@ -154,7 +154,7 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 Initialize optional monitoring & control clients with `git submodule update --init --recursive`:
 
-- **[Dashboard Server](The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.md)** — Django + Uvicorn (ASGI) API server communicating with AutoSolver over the signed Redis Streams control channel (`tlmc:ctl:*`).
+- **[Dashboard Server](The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.md)** — Django + Uvicorn (ASGI) API server communicating with AutoSolver over the signed Redis Streams control channel (`tlmc:ctl:*`), including a built-in stateless Streamable HTTP MCP server at `/mcp` (76 1:1 tools + `tlmc://*` resources).
 - **[Dashboard Frontend](The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/README.md)** — React + TypeScript + Vite web UI with bilingual (`en`/`zh`) support, dark/light themes, and zero-CDN self-hosted assets.
 - **[Terminal TUI](The-Last-Math-Competition-AutoSolver-Terminal/README.md)** — Cross-platform Python Rich + Textual terminal client with full web dashboard parity, native OS keyring storage, and standalone executables.
 

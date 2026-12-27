@@ -8,7 +8,7 @@
 
 | 文档 | 覆盖范围 | 当前状态 |
 |---|---|---|
-| [2026-12-27-dashboard-mcp-server-design.zh-CN.md](./2026-12-27-dashboard-mcp-server-design.zh-CN.md)（[English](./2026-12-27-dashboard-mcp-server-design.md)） | **Dashboard Streamable HTTP MCP 服务器（`/mcp`）**：无状态 JSON-RPC 2.0 Streamable HTTP 端点、Session/AccessKey 双模鉴权与摘要缓存、76 个 1:1 扁平 MCP 工具、只读 `tlmc://*` 资源及敏感字段脱敏审计。 | **已批准（实施中）** |
+| [2026-12-27-dashboard-mcp-server-design.zh-CN.md](./2026-12-27-dashboard-mcp-server-design.zh-CN.md)（[English](./2026-12-27-dashboard-mcp-server-design.md)） | **Dashboard Streamable HTTP MCP 服务器（`/mcp`）**：无状态 JSON-RPC 2.0 Streamable HTTP 端点、Session/AccessKey 双模鉴权与摘要缓存、76 个 1:1 扁平 MCP 工具、只读 `tlmc://*` 资源及敏感字段脱敏审计。 | **已实现（现行规范）** |
 | [2026-12-26-unified-ai-routing-and-account-design.zh-CN.md](./2026-12-26-unified-ai-routing-and-account-design.zh-CN.md)（[English](./2026-12-26-unified-ai-routing-and-account-design.md)） | **现行统一 AI 路由与账号治理规范**：PostgreSQL 四层路由（`providers`、`provider_models`、`accounts`、`agent_profiles`、`role_routes`）、6 项模型单价（含 `30m`/`12h` 缓存写入）、软会话亲和、瘦身版 `config.json`、独立 `tlmc.github_accounts` 及四端 UI/TUI/CLI 对齐。 | **已实现（现行主规范）** |
 | [2026-12-23-dashboard-control-and-pr-rework-design.zh-CN.md](./2026-12-23-dashboard-control-and-pr-rework-design.zh-CN.md)（[English](./2026-12-23-dashboard-control-and-pr-rework-design.md)） | HMAC-SHA256 签名 Redis Streams 控制通道（`tlmc:ctl:*`）、Django 认证与审计代理，以及 `pr-rework` 返工服务。 | 基础规范（12-25 与 12-26 进一步扩展） |
 | [2026-12-25-dashboard-v2-fullstack-completion-design.zh-CN.md](./2026-12-25-dashboard-v2-fullstack-completion-design.zh-CN.md)（[English](./2026-12-25-dashboard-v2-fullstack-completion-design.md)） | 证明产物与 PDF 流式预览、Agent Trace 与全文检索（`tlmc ctx`）、系统健康/水位线及 Dashboard 会话/审计治理。 | 已实现（路由与配置视图在 12-26 演进） |

@@ -3,7 +3,7 @@
 [English](./2026-12-27-dashboard-mcp-server-design.md)
 
 - **日期：** 2026-12-27
-- **状态：** 草案（已完成头脑风暴设计确认；待审阅定稿）
+- **状态：** 已实现（现行规范）
 - **演进基础：**
   - `docs/design/2026-12-23-dashboard-control-and-pr-rework-design.zh-CN.md`
   - `docs/design/2026-12-25-dashboard-v2-fullstack-completion-design.zh-CN.md`
