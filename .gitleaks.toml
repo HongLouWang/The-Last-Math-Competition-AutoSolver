@@ -45,6 +45,9 @@ id = "tlmc-non-loopback-ipv4"
 description = "Non-loopback / non-fixture IPv4 address should not be committed"
 regex = '''\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b'''
 [rules.allowlist]
+commits = [
+  "daf36f8392545ac89728adc15883f9c7fa2dda17", # dummy fixture IPs in plan doc, replaced in 12a12e4
+]
 regexes = [
   '''\b127\.0\.0\.1\b''',
   '''\b0\.0\.0\.0\b''',
