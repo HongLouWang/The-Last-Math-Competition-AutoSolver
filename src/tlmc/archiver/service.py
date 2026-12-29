@@ -28,7 +28,7 @@ from tlmc.archiver.sources import (
     export_zcode_session,
     snapshot_workspace,
 )
-from tlmc.archiver.steps import Step, agy_steps, zcode_steps
+from tlmc.archiver.steps import Step, StepList, agy_steps, zcode_steps
 from tlmc.db.models import AgentRun, AgentStep, Artifact, Round, Task
 from tlmc.db.repo import add_event
 from tlmc.db.session import session_scope, utcnow
@@ -85,6 +85,12 @@ def round_dir(roots: ArchiveRoots, run: AgentRun, problem_id: str | None) -> Pat
     return roots.archive / problem_id / str(run.task_id) / f"round-{run.round_n or 0}"
 
 
+def _sum_calls(parts: list[int | None]) -> int | None:
+    """Sum per-transcript LLM-call counts; None when no parser could determine a count."""
+    known = [p for p in parts if p is not None]
+    return sum(known) if known else None
+
+
 def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
     with session_scope(engine) as s:
         run = s.get(AgentRun, run_id)
@@ -109,13 +115,19 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
     )
     files: list[tuple[Path, str]] = []
     steps: list[Step] = []
+    call_parts: list[int | None] = []
+
+    def _take(parsed: StepList) -> None:
+        steps.extend(parsed)
+        call_parts.append(parsed.llm_calls)
+
     if run.agent == "zcode" and run.session_id:
         out = base / "zcode" / tag
         z_cli = (sbx_home / ".zcode" / "cli") if (sbx_home and (sbx_home / ".zcode" / "cli").is_dir()) else roots.zcode_cli
         task_db = cwd / ".tlmc" / "zcode-db.sqlite" if cwd else None
         db = task_db if task_db is not None and task_db.exists() else z_cli / "db" / "db.sqlite"
         if db.exists():
-            steps = zcode_steps(export_zcode_session(db, run.session_id, run.started_at, out))
+            _take(zcode_steps(export_zcode_session(db, run.session_id, run.started_at, out)))
         copy_zcode_extras(z_cli, run.session_id, cwd, out, run.started_at)
         files += _collect(out)
     elif run.agent == "agy" and run.session_id:
@@ -123,7 +135,7 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         a_home = (sbx_home / ".gemini") if (sbx_home and (sbx_home / ".gemini").is_dir()) else roots.agy_home
         transcript = copy_agy_conversation(a_home, run.session_id, out)
         if transcript is not None:
-            steps = agy_steps(transcript)
+            _take(agy_steps(transcript))
         logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         if logs is not None and logs.is_dir():
             for f in sorted(logs.iterdir()):
@@ -138,7 +150,7 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         )
         logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         for tr in copy_codex_run(c_home, run.session_id, logs, out, since=run.started_at):
-            steps += codex_steps(tr)
+            _take(codex_steps(tr))
         files += _collect(out)
     elif run.agent == "opencode":
         out = base / "opencode" / tag
@@ -150,10 +162,10 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         transcripts, db_parts = copy_opencode_run(oc_data, run.session_id, logs, out, since=run.started_at)
         if db_parts:
-            steps += opencode_steps(out / "parts.jsonl", db_parts=db_parts)
+            _take(opencode_steps(out / "parts.jsonl", db_parts=db_parts))
         else:
             for tr in transcripts:
-                steps += opencode_steps(tr)
+                _take(opencode_steps(tr))
         files += _collect(out)
     elif run.agent == "mcode":
         out = base / "mcode" / tag
@@ -164,7 +176,7 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         )
         logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         for tr in copy_mcode_run(m_home, run.session_id, logs, out, since=run.started_at):
-            steps += mcode_steps(tr)
+            _take(mcode_steps(tr))
         files += _collect(out)
     elif run.agent == "claudecode":
         out = base / "claudecode" / tag
@@ -176,7 +188,7 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         logs = (cwd.parent / f"logs-{run.round_n}") if (cwd and run.role == "reviewer") else (cwd / ".tlmc" / "logs" if cwd else None)
         sess_files, cli_outs = copy_claudecode_run(cc_home, run.session_id, logs, out, since=run.started_at)
         for tr in (sess_files or cli_outs):
-            steps += claudecode_steps(tr)
+            _take(claudecode_steps(tr))
         files += _collect(out)
     if task is not None and run.role == "prover" and task.workspace_path and Path(task.workspace_path).is_dir():
         snap = base / "workspace" / f"{tag}.tar.zst"
@@ -213,6 +225,9 @@ def archive_run(engine: Engine, run_id: int, roots: ArchiveRoots) -> int:
         )
         r = s.get(AgentRun, run_id)
         r.archived, r.archive_path = True, str(base)
+        # Same transaction as agent_steps; re-archiving overwrites both values.
+        r.llm_calls = _sum_calls(call_parts)
+        r.tool_calls = sum(1 for st in steps if st.kind == "tool_call") if call_parts else None
     return len(files)
 
 

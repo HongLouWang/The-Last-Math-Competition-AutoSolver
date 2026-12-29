@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tlmc.archiver.sources import copy_file
-from tlmc.archiver.steps import Step, _dump, _finish
+from tlmc.archiver.steps import Step, StepList, _dump, _finish
 
 
 def copy_codex_run(
@@ -32,14 +32,18 @@ def copy_codex_run(
     return transcripts
 
 
-def codex_steps(jsonl_path: Path) -> list[Step]:
+def codex_steps(jsonl_path: Path) -> StepList:
     steps: list[Step] = []
+    turns = 0  # one LLM call per turn.completed event
     for line in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.lstrip().startswith("{"):
             continue
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
+            continue
+        if ev.get("type") == "turn.completed":
+            turns += 1
             continue
         if ev.get("type") != "item.completed" or not isinstance(ev.get("item"), dict):
             continue
@@ -55,4 +59,4 @@ def codex_steps(jsonl_path: Path) -> list[Step]:
                 steps.append(Step("tool_result", _dump(item["aggregated_output"])))
         elif itype in ("mcp_tool_call", "file_change", "web_search"):
             steps.append(Step("tool_call", f"{itype} {_dump(item)}"))
-    return _finish(steps)
+    return _finish(steps, turns)

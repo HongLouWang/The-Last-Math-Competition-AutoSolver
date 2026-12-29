@@ -9,7 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 from tlmc.archiver.sources import copy_file
-from tlmc.archiver.steps import Step, _dump, _finish, _parse_ts, zcode_steps
+from tlmc.archiver.steps import Step, StepList, _dump, _finish, _parse_ts, count_assistant_blocks, zcode_steps
+
+_STEP_FINISH = ("step_finish", "step-finish")
 
 
 def _copy_cli_logs(
@@ -78,10 +80,11 @@ def copy_opencode_run(
     return transcripts, db_parts
 
 
-def opencode_steps(jsonl_path: Path, db_parts: list[dict] | None = None) -> list[Step]:
+def opencode_steps(jsonl_path: Path, db_parts: list[dict] | None = None) -> StepList:
     if db_parts:
         return zcode_steps(db_parts)
     steps: list[Step] = []
+    turns = 0  # one LLM call per step_finish event
     for line in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.lstrip().startswith("{"):
             continue
@@ -94,6 +97,9 @@ def opencode_steps(jsonl_path: Path, db_parts: list[dict] | None = None) -> list
         typ = ev.get("type")
         part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
         ptyp = part.get("type")
+        if typ in _STEP_FINISH or ptyp in _STEP_FINISH:
+            turns += 1
+            continue
         if typ == "reasoning" or ptyp == "reasoning":
             steps.append(Step("thinking", _dump(part.get("text") or ev.get("text") or "")))
         elif typ == "text" or ptyp == "text":
@@ -105,7 +111,7 @@ def opencode_steps(jsonl_path: Path, db_parts: list[dict] | None = None) -> list
             steps.append(Step("tool_call", f"{tool} {_dump(inp)}".strip()))
             if state.get("output") is not None:
                 steps.append(Step("tool_result", _dump(state["output"])))
-    return _finish(steps)
+    return _finish(steps, turns)
 
 
 # --------------------------------------------------------------------- MiniMax Code
@@ -124,10 +130,16 @@ def copy_mcode_run(
     return transcripts
 
 
-def mcode_steps(path: Path) -> list[Step]:
+def _with_block_count(steps: list[Step]) -> StepList:
+    out = _finish(steps)
+    out.llm_calls = count_assistant_blocks(out)
+    return out
+
+
+def mcode_steps(path: Path) -> StepList:
     raw = path.read_text(encoding="utf-8", errors="replace").strip()
     if not raw:
-        return []
+        return StepList()
     steps: list[Step] = []
 
     def _consume(ev: dict) -> None:
@@ -163,7 +175,7 @@ def mcode_steps(path: Path) -> list[Step]:
             obj = json.loads(raw)
             if isinstance(obj, dict):
                 _consume(obj)
-                return _finish(steps)
+                return _with_block_count(steps)
         except json.JSONDecodeError:
             pass
 
@@ -177,7 +189,7 @@ def mcode_steps(path: Path) -> list[Step]:
             continue
         if isinstance(ev, dict):
             _consume(ev)
-    return _finish(steps)
+    return _with_block_count(steps)
 
 
 # --------------------------------------------------------------------- Claude Code
@@ -199,10 +211,10 @@ def copy_claudecode_run(
     return session_files, cli_outs
 
 
-def claudecode_steps(path: Path) -> list[Step]:
+def claudecode_steps(path: Path) -> StepList:
     raw = path.read_text(encoding="utf-8", errors="replace").strip()
     if not raw:
-        return []
+        return StepList()
     steps: list[Step] = []
 
     if raw.startswith("{"):
@@ -213,10 +225,15 @@ def claudecode_steps(path: Path) -> list[Step]:
                     steps.append(Step("text", json.dumps(obj["structured_output"])))
                 elif obj.get("result"):
                     steps.append(Step("text", _dump(obj["result"])))
-                return _finish(steps)
+                num = obj.get("num_turns")
+                calls = num if isinstance(num, int) and not isinstance(num, bool) else None
+                return _finish(steps, calls)
         except json.JSONDecodeError:
             pass
 
+    # Claude Code splits one API response across several lines sharing message.id.
+    ids: set[str] = set()
+    anon = 0
     for line in raw.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -234,6 +251,12 @@ def claudecode_steps(path: Path) -> list[Step]:
             continue
         role = msg.get("role") or typ
         content = msg.get("content")
+        if role == "assistant":
+            mid = msg.get("id")
+            if isinstance(mid, str) and mid:
+                ids.add(mid)
+            else:
+                anon += 1
         if isinstance(content, str):
             prefix = "[user] " if role == "user" else ""
             steps.append(Step("text", prefix + content, ts))
@@ -253,4 +276,4 @@ def claudecode_steps(path: Path) -> list[Step]:
                 steps.append(Step("tool_call", f"{block.get('name')} {_dump(block.get('input'))}".strip(), ts))
             elif btype == "tool_result":
                 steps.append(Step("tool_result", _dump(block.get("content") or ""), ts))
-    return _finish(steps)
+    return _finish(steps, len(ids) + anon)

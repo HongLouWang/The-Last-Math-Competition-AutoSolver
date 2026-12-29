@@ -29,6 +29,26 @@ class Step:
     cache_write_12h_tokens: int | None = None
 
 
+class StepList(list):
+    """A list[Step] that also carries the parser's LLM-call (assistant turn) count; None means unknown."""
+
+    def __init__(self, steps=(), llm_calls: int | None = None) -> None:
+        super().__init__(steps)
+        self.llm_calls = llm_calls
+
+
+def count_assistant_blocks(steps: list[Step]) -> int:
+    """Approximate assistant turns as maximal runs of thinking / tool_call / non-user text steps."""
+    blocks = 0
+    inside = False
+    for st in steps:
+        assistant = st.kind in ("thinking", "tool_call") or (st.kind == "text" and not st.content.startswith("[user] "))
+        if assistant and not inside:
+            blocks += 1
+        inside = assistant
+    return blocks
+
+
 def _dump(value) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
@@ -43,7 +63,7 @@ def _time_duration_ms(time_obj: object) -> int | None:
     return None
 
 
-def _finish(steps: list[Step]) -> list[Step]:
+def _finish(steps: list[Step], llm_calls: int | None = None) -> StepList:
     out: list[Step] = []
     for st in steps:
         text = st.content.replace("\x00", "")[:MAX_CHARS]
@@ -62,11 +82,12 @@ def _finish(steps: list[Step]) -> list[Step]:
                     cache_write_12h_tokens=st.cache_write_12h_tokens,
                 )
             )
-    return out
+    return StepList(out, llm_calls)
 
 
-def zcode_steps(parts: list[dict]) -> list[Step]:
+def zcode_steps(parts: list[dict]) -> StepList:
     steps: list[Step] = []
+    turns = 0  # one LLM call per step-finish part
     turn_start_ms: int | None = None
     turn_llm_steps: list[Step] = []
 
@@ -103,6 +124,7 @@ def zcode_steps(parts: list[dict]) -> list[Step]:
             if state.get("output") is not None:
                 steps.append(Step("tool_result", _dump(state["output"]), ts, duration_ms=_time_duration_ms(state.get("time"))))
         elif kind == "step-finish":
+            turns += 1
             if turn_llm_steps:
                 target = next((s for s in turn_llm_steps if s.content.strip()), turn_llm_steps[0])
                 tok = parse_usage_tokens(d.get("tokens"))
@@ -118,7 +140,7 @@ def zcode_steps(parts: list[dict]) -> list[Step]:
             turn_start_ms = None
             turn_llm_steps = []
 
-    return _finish(steps)
+    return _finish(steps, turns)
 
 
 def _parse_ts(value: str | None) -> datetime | None:
@@ -142,7 +164,7 @@ def _content_duration_ms(content: str) -> int | None:
     return None
 
 
-def agy_steps(transcript: Path) -> list[Step]:
+def agy_steps(transcript: Path) -> StepList:
     events: list[tuple[dict, datetime | None]] = []
     for line in transcript.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -153,11 +175,13 @@ def agy_steps(transcript: Path) -> list[Step]:
             events.append((d, _parse_ts(d.get("created_at"))))
 
     steps: list[Step] = []
+    turns = 0  # one LLM call per PLANNER_RESPONSE event
     for idx, (d, ts) in enumerate(events):
         typ = d.get("type")
         if typ == "USER_INPUT":
             steps.append(Step("text", "[user] " + _dump(d.get("content") or ""), ts))
         elif typ == "PLANNER_RESPONSE":
+            turns += 1
             turn: list[Step] = [
                 Step("thinking", _dump(d.get("thinking") or ""), ts),
                 Step("text", _dump(d.get("content") or ""), ts),
@@ -184,4 +208,4 @@ def agy_steps(transcript: Path) -> list[Step]:
             text = _dump(d["content"])
             dur = _content_duration_ms(text)
             steps.append(Step("tool_result", text, ts, duration_ms=dur))
-    return _finish(steps)
+    return _finish(steps, turns)
