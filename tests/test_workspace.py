@@ -4,7 +4,15 @@ from pathlib import Path
 import pytest
 
 from tlmc.config import load_settings, repo_root
-from tlmc.workspace import ContractError, create_review_sandbox, create_task_workspace, read_result, rules_excerpt
+from tlmc.submitter import render_pr_body
+from tlmc.workspace import (
+    ContractError,
+    create_review_sandbox,
+    create_task_workspace,
+    format_report_author,
+    read_result,
+    rules_excerpt,
+)
 
 README = "# T\n\n## Rules\n\n### Rules for Problem Solvers\n1. Do it.\n\n## Leaderboard\n| x |\n"
 
@@ -73,3 +81,32 @@ def test_review_sandbox_is_isolated(tmp_path: Path, template: Path):
     assert (sb / "submission" / "lean" / ".lake" / "packages" / "mathlib").exists()
     sb2 = create_review_sandbox(tmp_path / "reviews", ws, "t-1", 3, template, None)
     assert "PRIOR_REVIEW.json" not in {p.name for p in sb2.iterdir()}
+
+
+def test_report_author_and_pr_body_include_autosolver_and_github_id(tmp_path: Path, template: Path):
+    assert format_report_author("HongLouWang") == "HongLouWang (TLMC-AutoSolver)"
+    assert format_report_author("TLMC-AutoSolver") == "TLMC-AutoSolver"
+    assert format_report_author(None) == "TLMC-AutoSolver"
+
+    s = load_settings(repo_root() / "config.example.json")
+    ws = create_task_workspace(
+        tmp_path / "runs", "00000000001", "t-author", "# 1", "## Rules", s, template, github_id="HongLouWang"
+    )
+    report_tex = (ws / "submission" / "report.tex").read_text(encoding="utf-8")
+    assert r"\author{HongLouWang (TLMC-AutoSolver)}" in report_tex
+    assert r"\author" in (ws / "AGENTS.md").read_text(encoding="utf-8")
+
+    body = render_pr_body(
+        kind_title="Proof",
+        problem_id="00000000001",
+        verdict="proved",
+        main_theorem="TLMC.P00000000001.main",
+        submission_dir="solutions/00000000001/HongLouWang_submission_20261229000000",
+        axioms="axioms: ['propext']",
+        github_id="HongLouWang",
+        prover_model="m1",
+        reviewer_model="m2",
+        rounds="1",
+    )
+    assert "TLMC-AutoSolver" in body
+    assert "@HongLouWang" in body

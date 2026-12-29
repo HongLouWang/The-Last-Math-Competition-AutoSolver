@@ -31,7 +31,7 @@ from tlmc.agents.base import (
 from tlmc.checker import CheckResult
 from tlmc.config import Settings
 from tlmc.ctx import history as ctx_history
-from tlmc.db.models import AgentRun, Problem, Round, Submission, Task
+from tlmc.db.models import AgentRun, GitHubAccount, Problem, Round, Submission, Task
 from tlmc.db.repo import add_event, close_orphaned_runs, set_unprovable, transition
 from tlmc.db.session import session_scope, utcnow
 from tlmc.isolation import build_isolation_spec
@@ -287,8 +287,18 @@ class Worker:
     # ---------------------------------------------------------------- stages
     def _start(self, task: Task) -> None:
         prev_sub_dir: Path | None = None
+        submit_github_id: str | None = None
         with session_scope(self.deps.engine) as s:
             statement = s.get(Problem, task.problem_id).statement_md
+            submit_github_id = s.scalar(
+                select(GitHubAccount.github_id)
+                .where(
+                    GitHubAccount.can_submit.is_(True),
+                    GitHubAccount.status.notin_(("disabled", "needs_reauth")),
+                )
+                .order_by(GitHubAccount.priority.desc(), GitHubAccount.created_at.asc())
+                .limit(1)
+            )
             if task.rework_of_submission_id is not None:
                 prev_sub = s.get(Submission, task.rework_of_submission_id)
                 if prev_sub is not None:
@@ -305,6 +315,7 @@ class Worker:
             self.deps.rules_md,
             self._settings(),
             self.deps.lean_template,
+            github_id=submit_github_id,
         )
         if task.rework_context:
             write_rework_files(ws, task.rework_context, prev_sub_dir)

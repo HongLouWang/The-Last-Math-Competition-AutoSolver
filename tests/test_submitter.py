@@ -112,6 +112,7 @@ def test_submit_pushes_branch_and_records_pr(engine, tmp_path: Path):
     assert (pr["head"], pr["base"]) == (f"example-user:submission-{PID}", "main")
     assert pr["title"] == f"Disproof of conjecture {PID}"
     assert f"TLMC.P{PID}.main" in pr["body"] and "propext" in pr["body"] and base in pr["body"]
+    assert "TLMC-AutoSolver" in pr["body"] and "@example-user" in pr["body"]
     with session_scope(engine) as s:
         sub = s.query(Submission).filter_by(task_id=tid).one()
         assert (sub.pr_number, sub.branch, sub.submission_dir, sub.pr_state) == (42, f"submission-{PID}", base, "open")

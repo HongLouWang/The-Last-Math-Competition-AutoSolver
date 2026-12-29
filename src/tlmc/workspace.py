@@ -82,6 +82,13 @@ def rules_excerpt(readme_md: str) -> str:
     return readme_md[start:end if end != -1 else None].strip() + "\n"
 
 
+def format_report_author(github_id: str | None) -> str:
+    clean = (github_id or "").strip()
+    if clean and clean != "TLMC-AutoSolver":
+        return f"{clean} (TLMC-AutoSolver)"
+    return "TLMC-AutoSolver"
+
+
 def create_task_workspace(
     base: Path,
     problem_id: str,
@@ -119,7 +126,8 @@ def create_task_workspace(
         ),
         encoding="utf-8",
     )
-    author_id = github_id or str(getattr(settings, "github_id", "") or "TLMC-AutoSolver")
+    raw_github_id = github_id or str(getattr(settings, "github_id", "") or "")
+    author_id = format_report_author(raw_github_id)
     (ws / "submission" / "report.tex").write_text(
         _render_latex("report.tex", problem_id=problem_id, github_id=author_id), encoding="utf-8"
     )

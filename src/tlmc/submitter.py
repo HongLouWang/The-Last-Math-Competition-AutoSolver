@@ -53,7 +53,11 @@ CLI_LABELS: dict[str, str] = {
 
 
 def render_pr_body(**values: str) -> str:
-    defaults = {"prover_cli_label": "ZCode CLI", "reviewer_cli_label": "Antigravity CLI"}
+    defaults = {
+        "github_id": "unknown",
+        "prover_cli_label": "ZCode CLI",
+        "reviewer_cli_label": "Antigravity CLI",
+    }
     merged = {**defaults, **values}
     text = (templates_dir() / "pr_body.md").read_text(encoding="utf-8")
     for key, value in merged.items():
@@ -265,6 +269,7 @@ class PrSubmitter:
                         main_theorem=main_theorem,
                         submission_dir=rel,
                         axioms=axioms_from_check(check),
+                        github_id=gid,
                         prover_model=p_model,
                         reviewer_model=r_model,
                         prover_cli_label=CLI_LABELS.get(p_cli, p_cli),

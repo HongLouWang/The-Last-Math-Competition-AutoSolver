@@ -17,8 +17,8 @@ negation, typically via an explicit counterexample) counts exactly as much as a 
    `unsafe`, `implemented_by`, `extern`, `opaque`. Only the axioms `propext`, `Classical.choice`,
    `Quot.sound` may appear in `#print axioms`.
 2. `report.tex` — a complete LaTeX report (English) that states the conjecture, explains how the
-   Lean statement encodes it, and gives the full mathematical argument. It must compile with
-   `latexmk -pdf`.
+   Lean statement encodes it, and gives the full mathematical argument. Keep the pre-populated
+   `\author` line in `submission/report.tex` unchanged. It must compile with `latexmk -pdf`.
 3. `README.md` — how to build and verify (`cd lean && lake build`).
 4. `scripts/` — optional auxiliary code (e.g. Python search for counterexamples). If you add an
    executable `scripts/verify`, it must exit 0 when the computation checks out.
