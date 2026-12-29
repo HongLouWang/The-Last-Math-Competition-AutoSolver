@@ -11,7 +11,7 @@
   - `docs/design/2026-12-27-dashboard-mcp-server-design.md`
 - **Scope:**
   1. `The-Last-Math-Competition-AutoSolver` (stats query module, `stats` control action, `tlmc stats` CLI, Alembic migration `0009`, archiver LLM-call / tool-call counting)
-  2. `The-Last-Math-Competition-AutoSolver-Dashboard-Server` (`GET /api/stats` facade route, `stats` MCP tool)
+  2. `The-Last-Math-Competition-AutoSolver-Dashboard-Server` (`GET /api/v1/stats` facade route, `stats` MCP tool)
   3. `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend` (new top-level "Statistics" page)
   4. `The-Last-Math-Competition-AutoSolver-Terminal` (new Statistics view)
 
@@ -46,7 +46,7 @@ flowchart LR
     Ctl["control action 'stats' (read)"] --> Cache
     Cache{"Redis cache<br/>tlmc:cache:stats:*  TTL 60s"} -- miss / fresh=true --> Q["tlmc.stats.compute_stats()"]
     Q --> PG[("PostgreSQL schema tlmc")]
-    Dash["Dashboard GET /api/stats"] --> Ctl
+    Dash["Dashboard GET /api/v1/stats"] --> Ctl
     MCP["MCP tool 'stats'"] --> Ctl
     Web["Frontend #/stats"] --> Dash
     TUI["Terminal Statistics view"] --> Dash
@@ -157,7 +157,7 @@ Over runs in the window with `task_id IS NOT NULL` (triage runs have no task): `
 
 ### 5.4 Daily trend
 
-Bucket `date_trunc('day', started_at AT TIME ZONE :tz)`; each point carries `runs`, `total_tokens`, `cache_hit_tokens`, `cost_usd`. Empty days inside the window are zero-filled server-side. For `range="all"` the series starts at the first run's day.
+Bucket each run by its `started_at` converted to `tz` with `zoneinfo` (in Python, see §9); each point carries `runs`, `total_tokens`, `cache_hit_tokens`, `cost_usd`. Empty days inside the window are zero-filled server-side. For `range="all"` the series starts at the first run's day.
 
 ### 5.5 Indexing
 
@@ -184,7 +184,7 @@ NULL means "unknown" (never archived, or the parser could not determine it); `0`
 
 ### 6.3 Archiver changes
 
-Every step parser returns `ParsedSteps(steps: list[Step], llm_calls: int | None)` instead of a bare list. `archive_run` sums `llm_calls` across a run's transcripts (NULL if all parsers returned NULL), computes `tool_calls` from the final step list, and writes both onto `agent_runs` in the same transaction that writes `agent_steps`. Re-archiving a run overwrites both values.
+Every step parser returns a `StepList` — a `list[Step]` subclass carrying `llm_calls: int | None` — so existing callers that treat the result as a list keep working. `archive_run` sums `llm_calls` across a run's transcripts (NULL if all parsers returned NULL), computes `tool_calls` from the final step list, and writes both onto `agent_runs` in the same transaction that writes `agent_steps`. Re-archiving a run overwrites both values.
 
 | Agent / parser | Turn boundary counted |
 |---|---|
@@ -222,7 +222,7 @@ Prints: outcome summary, triage, review, PR funnel, success-by-model/agent, usag
 ### 7.2 Web Frontend: top-level `#/stats`
 
 - New nav item `{ hash: "#/stats", pathname: "/stats", labelKey: "nav.stats", icon: BarChart3 }` placed after "Activity"; breadcrumb entry; `en.ts` / `zh.ts` message keys.
-- `src/pages/Stats.tsx` + `src/features/stats/` components, data via the existing `useResource` hook against `GET /api/stats`.
+- `src/pages/Stats.tsx` + `src/features/stats/` components, data via the existing `useResource` hook against `GET /api/v1/stats`.
 - Layout, top to bottom:
   1. **Header bar:** range selector (All / 24h / 7d / 30d / Custom with two datetime inputs), "Refresh" button (sends `fresh=true`), "Generated at … (cached)" note. Range is reflected in hash query params (`?range=7d`) so links are shareable.
   2. **Outcomes cards** (labelled "full snapshot, not affected by time range"): proved / disproved / unprovable (with category breakdown popover) / no conclusion / in progress; problem-level and task-level toggle.
@@ -239,7 +239,7 @@ Prints: outcome summary, triage, review, PR funnel, success-by-model/agent, usag
 
 - New Textual view `ui/views/stats.py` registered in the shell navigation with an `en` / `zh` label.
 - Same sections rendered as Rich tables; histogram and trend as Unicode block sparklines.
-- Key bindings: `r` refresh (fresh), `1`/`2`/`3`/`4` switch All/24h/7d/30d, `c` opens a custom-range modal, `Tab` cycles breakdown dimensions.
+- Navigation key `s` (digits are taken by existing views). View key bindings: `a` / `h` / `w` / `m` switch All / 24h / 7d / 30d, `c` opens a custom-range modal, the global `r` refreshes with `fresh=true`; breakdown dimensions are tabs (`TabbedContent`).
 - Tests follow the existing Terminal view test pattern with a mocked API client.
 
 ### 7.4 Dashboard-Server
@@ -294,7 +294,8 @@ Rates and averages are `null` when their denominator is 0. All counts are intege
 ## 9. Error Handling & Performance
 
 - Validation errors → `400` (`invalid_range`, `invalid_tz`) via `ControlError`; DB errors propagate as the standard `500 internal` control reply.
-- All aggregates are SQL `GROUP BY` queries; the per-run Python loop exists only in the one-off migration backfill.
+- `tlmc.stats` fetches narrow column projections with SQLAlchemy and aggregates them in Python (outcomes, histogram, per-dimension usage, durations, time-zone daily buckets). This keeps the module identical on PostgreSQL and SQLite (unit tests) and avoids dialect-specific `date_trunc` / interval arithmetic; the usage scan is bounded by the time window and served by `ix_agent_runs_started_at`.
+- Daily bucketing needs IANA zone data in the runtime image, so `tzdata` is added as a Python dependency.
 - Expected scale (thousands of problems, tens of thousands of runs) keeps a cold compute well under the facade's 10 s read timeout; the 60 s cache absorbs repeated page loads and multiple dashboard users.
 - The cache stores the serialized payload only (no secrets; account names are already non-secret in existing views).
 

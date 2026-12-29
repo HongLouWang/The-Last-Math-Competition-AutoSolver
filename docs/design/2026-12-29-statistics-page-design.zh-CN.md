@@ -11,7 +11,7 @@
   - `docs/design/2026-12-27-dashboard-mcp-server-design.md`
 - **范围：**
   1. `The-Last-Math-Competition-AutoSolver`（统计查询模块、`stats` control action、`tlmc stats` 命令、Alembic 迁移 `0009`、archiver 的 LLM 调用 / 工具调用计数）
-  2. `The-Last-Math-Competition-AutoSolver-Dashboard-Server`（`GET /api/stats` facade 路由、`stats` MCP 工具）
+  2. `The-Last-Math-Competition-AutoSolver-Dashboard-Server`（`GET /api/v1/stats` facade 路由、`stats` MCP 工具）
   3. `The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend`（新增顶层"统计"页面）
   4. `The-Last-Math-Competition-AutoSolver-Terminal`（新增统计视图）
 
@@ -46,7 +46,7 @@ flowchart LR
     Ctl["control action 'stats' (read)"] --> Cache
     Cache{"Redis 缓存<br/>tlmc:cache:stats:*  TTL 60s"} -- 未命中 / fresh=true --> Q["tlmc.stats.compute_stats()"]
     Q --> PG[("PostgreSQL schema tlmc")]
-    Dash["Dashboard GET /api/stats"] --> Ctl
+    Dash["Dashboard GET /api/v1/stats"] --> Ctl
     MCP["MCP 工具 'stats'"] --> Ctl
     Web["前端 #/stats"] --> Dash
     TUI["Terminal 统计视图"] --> Dash
@@ -157,7 +157,7 @@ task 维度，归属到 `tasks.last_prover_model` 和 `tasks.last_prover_coding_
 
 ### 5.4 按天趋势
 
-按 `date_trunc('day', started_at AT TIME ZONE :tz)` 分桶；每个点包含 `runs`、`total_tokens`、`cache_hit_tokens`、`cost_usd`。窗口内没有数据的日期由服务端补 0。`range="all"` 时序列从第一次运行的那天开始。
+用 `zoneinfo` 把每次运行的 `started_at` 转到 `tz` 后按日期分桶（在 Python 中完成，见 §9）；每个点包含 `runs`、`total_tokens`、`cache_hit_tokens`、`cost_usd`。窗口内没有数据的日期由服务端补 0。`range="all"` 时序列从第一次运行的那天开始。
 
 ### 5.5 索引
 
@@ -184,7 +184,7 @@ NULL 表示"未知"（从未归档，或解析器无法确定）；`0` 表示真
 
 ### 6.3 Archiver 改动
 
-每个步骤解析器改为返回 `ParsedSteps(steps: list[Step], llm_calls: int | None)`，而不是裸列表。`archive_run` 把一次运行的所有 transcript 的 `llm_calls` 相加（全部为 NULL 时为 NULL），从最终步骤列表计算 `tool_calls`，并在写入 `agent_steps` 的同一事务中写入 `agent_runs`。重新归档会覆盖这两个值。
+每个步骤解析器改为返回 `StepList`——`list[Step]` 的子类，附带 `llm_calls: int | None`——现有把结果当列表用的调用方无需改动。`archive_run` 把一次运行的所有 transcript 的 `llm_calls` 相加（全部为 NULL 时为 NULL），从最终步骤列表计算 `tool_calls`，并在写入 `agent_steps` 的同一事务中写入 `agent_runs`。重新归档会覆盖这两个值。
 
 | Agent / 解析器 | 计数的回合边界 |
 |---|---|
@@ -222,7 +222,7 @@ tlmc stats [--range all|24h|7d|30d] [--since ISO] [--until ISO] [--tz Asia/Shang
 ### 7.2 Web 前端：顶层 `#/stats`
 
 - 新导航项 `{ hash: "#/stats", pathname: "/stats", labelKey: "nav.stats", icon: BarChart3 }`，放在"Activity"之后；增加面包屑；`en.ts` / `zh.ts` 增加文案 key。
-- `src/pages/Stats.tsx` + `src/features/stats/` 组件，数据通过现有 `useResource` hook 请求 `GET /api/stats`。
+- `src/pages/Stats.tsx` + `src/features/stats/` 组件，数据通过现有 `useResource` hook 请求 `GET /api/v1/stats`。
 - 页面自上而下：
   1. **顶栏：** 区间选择（全部 / 24h / 7d / 30d / 自定义，自定义有两个时间输入框），"刷新"按钮（发送 `fresh=true`），"生成于 …（缓存）"提示。区间写入 hash 查询参数（`?range=7d`），链接可分享。
   2. **结果卡片**（标注"全量快照，不受时间筛选影响"）：证明 / 证否 / 无法证明证否（弹出类别细分）/ 未得出结论 / 进行中；可切换命题维度和 task 维度。
@@ -239,7 +239,7 @@ tlmc stats [--range all|24h|7d|30d] [--since ISO] [--until ISO] [--tz Asia/Shang
 
 - 新增 Textual 视图 `ui/views/stats.py`，注册到 shell 导航，带 `en` / `zh` 标签。
 - 各部分用 Rich 表格渲染；直方图和趋势用 Unicode 块字符 sparkline。
-- 按键：`r` 刷新（fresh），`1`/`2`/`3`/`4` 切换 全部/24h/7d/30d，`c` 打开自定义区间弹窗，`Tab` 切换拆分维度。
+- 导航键 `s`（数字键已被现有视图占用）。视图按键：`a` / `h` / `w` / `m` 切换 全部 / 24h / 7d / 30d，`c` 打开自定义区间弹窗，全局 `r` 以 `fresh=true` 刷新；拆分维度用标签页（`TabbedContent`）。
 - 测试沿用现有 Terminal 视图测试方式，mock API client。
 
 ### 7.4 Dashboard-Server
@@ -261,7 +261,8 @@ tlmc stats [--range all|24h|7d|30d] [--since ISO] [--until ISO] [--tz Asia/Shang
 ## 9. 错误处理与性能
 
 - 校验错误通过 `ControlError` 返回 `400`（`invalid_range`、`invalid_tz`）；数据库错误按标准 `500 internal` control 回复返回。
-- 所有聚合都是 SQL `GROUP BY` 查询；逐运行的 Python 循环只存在于一次性的迁移回填中。
+- `tlmc.stats` 用 SQLAlchemy 取窄列投影，在 Python 中聚合（结果分类、直方图、各维度用量、耗时、按时区分天）。这样同一份代码在 PostgreSQL 和 SQLite（单元测试）上行为一致，也避免了方言相关的 `date_trunc` / interval 运算；用量扫描受时间窗口限制，并由 `ix_agent_runs_started_at` 支撑。
+- 按天分桶需要运行镜像中有 IANA 时区数据，因此新增 Python 依赖 `tzdata`。
 - 预期规模（数千个命题、数万次运行）下冷计算远低于 facade 的 10 秒读超时；60 秒缓存吸收重复加载和多用户访问。
 - 缓存只存序列化后的数据（无密钥；账号名在现有视图中本就不是机密）。
 
