@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from tlmc.db.models import Event, Problem, Rejection, Round, Submission, Task
+from tlmc.db.models import AgentRun, Event, Problem, Rejection, Round, Submission, Task
 from tlmc.states import COMPLETED_STATES, UnprovableCategory
 
 RANGES = ("all", "24h", "7d", "30d", "custom")
@@ -254,4 +254,157 @@ def compute_outcomes(session: Session) -> dict[str, Any]:
         "review": _review(session, tasks),
         "prs": _prs(session),
         "success": _success(tasks),
+    }
+
+
+# ----------------------------------------------------------------------------- usage
+class _Acc:
+    __slots__ = (
+        "runs",
+        "tokens",
+        "cost",
+        "llm_calls",
+        "tool_calls",
+        "duration_s",
+        "runs_without_call_counts",
+        "runs_without_tokens",
+    )
+
+    def __init__(self) -> None:
+        self.runs = 0
+        self.tokens = dict.fromkeys(TOKEN_FIELDS, 0)
+        self.cost = 0.0
+        self.llm_calls = 0
+        self.tool_calls = 0
+        self.duration_s = 0.0
+        self.runs_without_call_counts = 0
+        self.runs_without_tokens = 0
+
+    def add(self, r: Any) -> None:
+        self.runs += 1
+        for f in TOKEN_FIELDS:
+            self.tokens[f] += getattr(r, f) or 0
+        if r.input_tokens is None and r.output_tokens is None:
+            self.runs_without_tokens += 1
+        self.cost += r.cost_usd or 0.0
+        if r.llm_calls is None:
+            self.runs_without_call_counts += 1
+        else:
+            self.llm_calls += r.llm_calls
+        self.tool_calls += r.tool_calls or 0
+        if r.ended_at is not None:
+            self.duration_s += max(0.0, (_aware(r.ended_at) - _aware(r.started_at)).total_seconds())
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "runs": self.runs,
+            **self.tokens,
+            # Cache token classes are reported separately and never added to total_tokens.
+            "total_tokens": self.tokens["input_tokens"] + self.tokens["output_tokens"],
+            "cost_usd": round(self.cost, 6),
+            "llm_calls": self.llm_calls,
+            "tool_calls": self.tool_calls,
+            "duration_s": round(self.duration_s, 3),
+            "runs_without_call_counts": self.runs_without_call_counts,
+            "runs_without_tokens": self.runs_without_tokens,
+        }
+
+
+_USAGE_COLUMNS = (
+    AgentRun.task_id,
+    AgentRun.model,
+    AgentRun.agent,
+    AgentRun.role,
+    AgentRun.provider_id,
+    AgentRun.account_name_snapshot,
+    AgentRun.agent_profile,
+    *(getattr(AgentRun, f) for f in TOKEN_FIELDS),
+    AgentRun.cost_usd,
+    AgentRun.llm_calls,
+    AgentRun.tool_calls,
+    AgentRun.started_at,
+    AgentRun.ended_at,
+)
+
+
+def _daily_series(daily: dict, window: Window, now: datetime) -> list[dict[str, Any]]:
+    if window.since is not None:
+        start = window.since.astimezone(window.tz).date()
+    elif daily:
+        start = min(daily)  # range=all: the series starts at the first run's day
+    else:
+        return []
+    if window.until is not None:
+        end = (window.until - timedelta(microseconds=1)).astimezone(window.tz).date()
+    else:
+        end = _aware(now).astimezone(window.tz).date()
+    if daily:
+        end = max(end, max(daily))
+    out: list[dict[str, Any]] = []
+    day = start
+    while day <= end:
+        d = (daily.get(day) or _Acc()).to_dict()
+        out.append(
+            {
+                "day": day.isoformat(),
+                "runs": d["runs"],
+                "total_tokens": d["total_tokens"],
+                "cache_hit_tokens": d["cache_hit_tokens"],
+                "cost_usd": d["cost_usd"],
+            }
+        )
+        day += timedelta(days=1)
+    return out
+
+
+def compute_usage(session: Session, window: Window, now: datetime) -> dict[str, Any]:
+    q = select(*_USAGE_COLUMNS)
+    if window.since is not None:
+        q = q.where(AgentRun.started_at >= window.since)
+    if window.until is not None:
+        q = q.where(AgentRun.started_at < window.until)
+    totals, per_task = _Acc(), _Acc()
+    task_ids: set[Any] = set()
+    groups: dict[str, dict[str, _Acc]] = {dim: defaultdict(_Acc) for dim in DIMENSIONS}
+    daily: dict[Any, _Acc] = defaultdict(_Acc)
+    for r in session.execute(q):
+        totals.add(r)
+        for dim, col in DIMENSIONS.items():
+            groups[dim][getattr(r, col) or UNKNOWN].add(r)
+        if r.task_id is not None:
+            task_ids.add(r.task_id)
+            per_task.add(r)
+        daily[_aware(r.started_at).astimezone(window.tz).date()].add(r)
+    n = len(task_ids)
+    pt = per_task.to_dict()
+    return {
+        "totals": totals.to_dict(),
+        "per_task": {
+            "tasks": n,
+            "avg_total_tokens": _avg(pt["total_tokens"], n),
+            "avg_cost_usd": _avg(pt["cost_usd"], n, 6),
+            "avg_duration_s": _avg(pt["duration_s"], n),
+            "avg_llm_calls": _avg(pt["llm_calls"], n),
+            "avg_tool_calls": _avg(pt["tool_calls"], n),
+        },
+        "breakdowns": {
+            dim: sorted(
+                ({"key": k, **acc.to_dict()} for k, acc in g.items()),
+                key=lambda d: (-d["total_tokens"], d["key"]),
+            )
+            for dim, g in groups.items()
+        },
+        "daily": _daily_series(daily, window, now),
+    }
+
+
+def compute_stats(session: Session, params: StatsParams, *, now: datetime | None = None) -> dict[str, Any]:
+    now = _aware(now or datetime.now(UTC))
+    window = resolve_window(params, now)
+    return {
+        "generated_at": _iso(now),
+        "cached": False,
+        "window": {"range": window.range, "since": _iso(window.since), "until": _iso(window.until), "tz": params.tz},
+        "outcomes": compute_outcomes(session),
+        "usage": compute_usage(session, window, now),
     }
