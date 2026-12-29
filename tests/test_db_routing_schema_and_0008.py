@@ -336,6 +336,7 @@ def test_fresh_db_sequential_migrations_0001_to_0008():
         "0006",
         "0007",
         "0008",
+        "0009",
     ]
 
     with eng.begin() as conn:
@@ -364,6 +365,7 @@ def test_fresh_db_sequential_migrations_0001_to_0008():
         assert "github_account_id" in sub_cols
         assert "account_provider" not in run_cols
         assert "provider_id" in run_cols
+        assert {"llm_calls", "tool_calls"} <= run_cols
 
     # Built-in routing rows should be seeded by 0008
     with session_scope(eng) as s:

@@ -351,6 +351,7 @@ class AgentRun(Base):
     __tablename__ = "agent_runs"
     __table_args__ = (
         Index("ix_agent_runs_account_started_at", "account_id", "started_at"),
+        Index("ix_agent_runs_started_at", "started_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -382,6 +383,9 @@ class AgentRun(Base):
     cache_write_30m_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cache_write_12h_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0.0"))
+    # Assistant turns / tool-call steps recorded by the archiver; NULL means unknown, 0 is a real zero.
+    llm_calls: Mapped[int | None] = mapped_column(Integer)
+    tool_calls: Mapped[int | None] = mapped_column(Integer)
     started_at: Mapped[datetime] = mapped_column(TS)
     ended_at: Mapped[datetime | None] = mapped_column(TS)
     archive_path: Mapped[str | None] = mapped_column(Text)
