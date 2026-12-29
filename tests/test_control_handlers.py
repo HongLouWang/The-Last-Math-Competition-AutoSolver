@@ -188,7 +188,34 @@ def test_problems_list_triaged_filter_sqlite():
                 """
                 CREATE TABLE submissions (
                     id INTEGER PRIMARY KEY,
-                    problem_id VARCHAR(11) NOT NULL
+                    problem_id VARCHAR(11) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE tasks (
+                    id VARCHAR(36) PRIMARY KEY,
+                    problem_id VARCHAR(11) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    finished_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE agent_runs (
+                    id INTEGER PRIMARY KEY,
+                    task_id VARCHAR(36),
+                    role VARCHAR(16) NOT NULL,
+                    started_at DATETIME NOT NULL,
+                    ended_at DATETIME
                 )
                 """
             )
@@ -225,6 +252,168 @@ def test_problems_list_triaged_filter_sqlite():
     untriaged_res = handle_problems_list(ctx, ProblemsListBody(triaged=False), "test")
     assert [it["id"] for it in untriaged_res["items"]] == ["00000000002"]
     assert untriaged_res["total"] == 1
+
+
+def test_problems_list_timestamps_sqlite():
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine, text
+
+    from tlmc.control.queries import ProblemsListBody, handle_problems_list
+    from tlmc.db.models import Problem
+    from tlmc.db.session import session_scope
+
+    eng = create_engine("sqlite:///:memory:", execution_options={"schema_translate_map": {"tlmc": None}})
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE problems (
+                    id VARCHAR(11) PRIMARY KEY,
+                    statement_md TEXT NOT NULL,
+                    statement_sha256 VARCHAR(64) NOT NULL,
+                    upstream_status VARCHAR(16) NOT NULL,
+                    first_solver VARCHAR(100),
+                    foreign_open_prs JSON NOT NULL DEFAULT '[]',
+                    local_status VARCHAR(24) NOT NULL,
+                    unprovable_category VARCHAR(40),
+                    unprovable_report_path TEXT,
+                    triage_score FLOAT,
+                    triage_notes JSON,
+                    rework_max_submissions INTEGER,
+                    last_synced_at DATETIME NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE submissions (
+                    id INTEGER PRIMARY KEY,
+                    problem_id VARCHAR(11) NOT NULL,
+                    created_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE tasks (
+                    id VARCHAR(36) PRIMARY KEY,
+                    problem_id VARCHAR(11) NOT NULL,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    finished_at DATETIME
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE agent_runs (
+                    id INTEGER PRIMARY KEY,
+                    task_id VARCHAR(36),
+                    role VARCHAR(16) NOT NULL,
+                    started_at DATETIME NOT NULL,
+                    ended_at DATETIME
+                )
+                """
+            )
+        )
+
+    t0 = datetime(2026, 12, 28, 10, 0, 0, tzinfo=timezone.utc)
+    t_triage_start = t0 + timedelta(minutes=1)
+    t_triage_end = t0 + timedelta(minutes=5)
+    t_task1 = t0 + timedelta(hours=1)
+    t_prover1_start = t0 + timedelta(hours=1, minutes=2)
+    t_prover1_end = t0 + timedelta(hours=1, minutes=20)
+    t_sub1 = t0 + timedelta(hours=2)
+    t_rework_end = t0 + timedelta(hours=3)
+    t_task2 = t0 + timedelta(hours=4)
+
+    task1_id = uuid.uuid4().hex
+    task2_id = uuid.uuid4().hex
+
+    with session_scope(eng) as s:
+        s.add(
+            Problem(
+                id="00000000001",
+                statement_md="s1",
+                statement_sha256="a" * 64,
+                triage_score=0.9,
+                triage_notes={"agent_run_id": 10},
+                last_synced_at=t0,
+            )
+        )
+        s.add(
+            Problem(
+                id="00000000002",
+                statement_md="s2",
+                statement_sha256="b" * 64,
+                triage_score=0.5,
+                triage_notes={"agent_run_id": 10},
+                last_synced_at=t0,
+            )
+        )
+        s.add(
+            Problem(
+                id="00000000003",
+                statement_md="s3",
+                statement_sha256="c" * 64,
+                triage_score=None,
+                triage_notes=None,
+                last_synced_at=t0,
+            )
+        )
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO agent_runs (id, task_id, role, started_at, ended_at) "
+                "VALUES (:id, :tid, :role, :sa, :ea)"
+            ),
+            [
+                {"id": 10, "tid": None, "role": "triage", "sa": t_triage_start, "ea": t_triage_end},
+                {"id": 11, "tid": task1_id, "role": "prover", "sa": t_prover1_start, "ea": t_prover1_end},
+                {"id": 12, "tid": task1_id, "role": "prover", "sa": t_sub1 + timedelta(minutes=10), "ea": t_rework_end},
+            ],
+        )
+        conn.execute(
+            text(
+                "INSERT INTO tasks (id, problem_id, created_at, updated_at, finished_at) "
+                "VALUES (:id, :pid, :ca, :ua, :fa)"
+            ),
+            [
+                {"id": task1_id, "pid": "00000000001", "ca": t_task1, "ua": t_prover1_end, "fa": t_prover1_end},
+                {"id": task2_id, "pid": "00000000002", "ca": t_task2, "ua": t_task2, "fa": None},
+            ],
+        )
+        conn.execute(
+            text("INSERT INTO submissions (id, problem_id, created_at) VALUES (:id, :pid, :ca)"),
+            {"id": 1, "pid": "00000000001", "ca": t_sub1},
+        )
+
+    res = handle_problems_list(SimpleNamespace(engine=eng), ProblemsListBody(), "test")
+    by_id = {it["id"]: it for it in res["items"]}
+
+    assert by_id["00000000001"]["triaged_at"].startswith("2026-12-28T10:05:00")
+    assert by_id["00000000001"]["first_proved_at"].startswith("2026-12-28T11:02:00")
+    assert by_id["00000000001"]["last_activity_at"].startswith("2026-12-28T13:00:00")
+
+    # Task exists without prover AgentRun yet -> falls back to task.created_at
+    assert by_id["00000000002"]["triaged_at"].startswith("2026-12-28T10:05:00")
+    assert by_id["00000000002"]["first_proved_at"].startswith("2026-12-28T14:00:00")
+    assert by_id["00000000002"]["last_activity_at"].startswith("2026-12-28T14:00:00")
+
+    # Untriaged and never attempted
+    assert by_id["00000000003"]["triaged_at"] is None
+    assert by_id["00000000003"]["first_proved_at"] is None
+    assert by_id["00000000003"]["last_activity_at"] is None
 
 
 @pytest.mark.integration

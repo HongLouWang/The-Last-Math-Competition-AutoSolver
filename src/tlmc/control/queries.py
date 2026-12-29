@@ -12,7 +12,7 @@ from sqlalchemy import func, or_, select
 from tlmc import config_store
 from tlmc.config import load_settings
 from tlmc.control.registry import ControlError, register
-from tlmc.db.models import ConfigRevision, Event, Problem, Rejection, Round, Submission, Task
+from tlmc.db.models import AgentRun, ConfigRevision, Event, Problem, Rejection, Round, Submission, Task
 from tlmc.db.session import session_scope
 from tlmc.pause import effective_pause
 from tlmc.rework.repo import effective_limit
@@ -81,6 +81,32 @@ def _iso(val: Any) -> Any:
     if isinstance(val, uuid.UUID):
         return str(val)
     return val
+
+
+def _to_dt(val: Any) -> datetime | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val
+    if isinstance(val, str):
+        try:
+            return datetime.fromisoformat(val.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _max_dt(*vals: Any) -> datetime | None:
+    dts = [dt for v in vals if (dt := _to_dt(v)) is not None]
+    if not dts:
+        return None
+    # Guard against mixed naive/aware datetimes in SQLite tests
+    has_aware = any(d.tzinfo is not None for d in dts)
+    if has_aware:
+        from datetime import timezone
+
+        dts = [d if d.tzinfo is not None else d.replace(tzinfo=timezone.utc) for d in dts]
+    return max(dts)
 
 
 def _row(obj: Any, fields: tuple[str, ...]) -> dict[str, Any]:
@@ -240,35 +266,109 @@ def handle_problems_list(ctx: Any, body: ProblemsListBody, _actor: str) -> dict[
         rows = list(s.scalars(q.order_by(Problem.triage_score.desc().nullslast(), Problem.id).limit(body.limit).offset(body.offset)))
         pids = [p.id for p in rows]
         sub_counts: dict[str, int] = {}
+        last_sub_at: dict[str, Any] = {}
+        first_task_at: dict[str, Any] = {}
+        last_task_at: dict[str, Any] = {}
+        first_prover_at: dict[str, Any] = {}
+        last_run_at: dict[str, Any] = {}
+        triage_run_times: dict[int, Any] = {}
         if pids:
-            sub_counts = dict(
-                s.execute(
-                    select(Submission.problem_id, func.count())
-                    .where(Submission.problem_id.in_(pids))
-                    .group_by(Submission.problem_id)
-                ).all()
+            for pid, cnt, max_sub_created in s.execute(
+                select(Submission.problem_id, func.count(), func.max(Submission.created_at))
+                .where(Submission.problem_id.in_(pids))
+                .group_by(Submission.problem_id)
+            ).all():
+                sub_counts[pid] = cnt
+                last_sub_at[pid] = max_sub_created
+
+            for pid, min_created, max_created, max_updated, max_finished in s.execute(
+                select(
+                    Task.problem_id,
+                    func.min(Task.created_at),
+                    func.max(Task.created_at),
+                    func.max(Task.updated_at),
+                    func.max(Task.finished_at),
+                )
+                .where(Task.problem_id.in_(pids))
+                .group_by(Task.problem_id)
+            ).all():
+                first_task_at[pid] = min_created
+                last_task_at[pid] = _max_dt(max_created, max_updated, max_finished)
+
+            for pid, min_prover_start in s.execute(
+                select(Task.problem_id, func.min(AgentRun.started_at))
+                .join(Task, AgentRun.task_id == Task.id)
+                .where(Task.problem_id.in_(pids), AgentRun.role == "prover")
+                .group_by(Task.problem_id)
+            ).all():
+                first_prover_at[pid] = min_prover_start
+
+            for pid, max_run_ts in s.execute(
+                select(Task.problem_id, func.max(func.coalesce(AgentRun.ended_at, AgentRun.started_at)))
+                .join(Task, AgentRun.task_id == Task.id)
+                .where(Task.problem_id.in_(pids))
+                .group_by(Task.problem_id)
+            ).all():
+                last_run_at[pid] = max_run_ts
+
+            triage_run_ids = sorted(
+                {
+                    rid
+                    for p in rows
+                    if isinstance(p.triage_notes, dict)
+                    for rid in (p.triage_notes.get("agent_run_id"),)
+                    if isinstance(rid, int) and not isinstance(rid, bool)
+                }
             )
-        items = [
-            {
-                **_row(
-                    p,
-                    (
-                        "id",
-                        "local_status",
-                        "upstream_status",
-                        "first_solver",
-                        "triage_score",
-                        "triage_notes",
-                        "unprovable_category",
-                        "rework_max_submissions",
-                        "last_synced_at",
+            if triage_run_ids:
+                triage_run_times = dict(
+                    s.execute(
+                        select(AgentRun.id, func.coalesce(AgentRun.ended_at, AgentRun.started_at))
+                        .where(AgentRun.id.in_(triage_run_ids))
+                    ).all()
+                )
+
+        items = []
+        for p in rows:
+            triage_run_id = (
+                p.triage_notes.get("agent_run_id")
+                if isinstance(p.triage_notes, dict)
+                else None
+            )
+            triaged_at = (
+                triage_run_times.get(triage_run_id)
+                if isinstance(triage_run_id, int) and not isinstance(triage_run_id, bool)
+                else None
+            )
+            first_proved_at = first_prover_at.get(p.id) or first_task_at.get(p.id)
+            last_activity_at = _max_dt(
+                last_task_at.get(p.id),
+                last_run_at.get(p.id),
+                last_sub_at.get(p.id),
+            )
+            items.append(
+                {
+                    **_row(
+                        p,
+                        (
+                            "id",
+                            "local_status",
+                            "upstream_status",
+                            "first_solver",
+                            "triage_score",
+                            "triage_notes",
+                            "unprovable_category",
+                            "rework_max_submissions",
+                            "last_synced_at",
+                        ),
                     ),
-                ),
-                "submissions": sub_counts.get(p.id, 0),
-                "foreign_open_prs": list(p.foreign_open_prs or []),
-            }
-            for p in rows
-        ]
+                    "submissions": sub_counts.get(p.id, 0),
+                    "foreign_open_prs": list(p.foreign_open_prs or []),
+                    "triaged_at": _iso(triaged_at),
+                    "first_proved_at": _iso(first_proved_at),
+                    "last_activity_at": _iso(last_activity_at),
+                }
+            )
     return {"items": items, "total": total, "limit": body.limit, "offset": body.offset}
 
 
