@@ -3,7 +3,7 @@
 [English](./2026-12-29-statistics-page-design.md)
 
 - **日期：** 2026-12-29
-- **状态：** 提议中（待审阅）
+- **状态：** 已实现（现行规范）
 - **基于：**
   - `docs/design/2026-12-22-tlmc-autosolver-design.md`
   - `docs/design/2026-12-25-dashboard-v2-fullstack-completion-design.md`

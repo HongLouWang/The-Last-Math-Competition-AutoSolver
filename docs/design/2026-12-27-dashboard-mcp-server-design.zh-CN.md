@@ -351,3 +351,5 @@ class McpAuthContext:
 3. **76 工具目录与 Schema 完整性：** 断言工具精确数量（76 = 36 读 + 40 写）、名称正则合法性（`^[a-z0-9_]{1,64}$`）、`additionalProperties: false`、`annotations.readOnlyHint` 一致性、未知或越界参数拒绝（`-32602`）、以及各领域工具向 `ControlClient` 的参数透传。
 4. **敏感凭证审计脱敏：** 验证 `accounts_create`（含 `api_key` / `coding_plan_key` / `oauth_token`）、`github_create`（含 `token`）、`accounts_login_input`（含 `text`）与 `config_patch` 写入 `AuditLog(method="MCP", path="/mcp/<tool>")` 时零明文泄露，且可通过 `audit_logs_list(method="MCP")` 检索。
 5. **产物、PDF 组装与资源读取：** 验证 `artifacts_read_pdf` 的纯元数据模式（`include_base64=false`）与内嵌 PDF Blob 模式（`include_base64=true`）、20 MiB 上限保护，以及 `resources/list`、`resources/templates/list`、`resources/read` 全路径覆盖。
+
+> **说明（2026-12-29）：** 工具目录此后已随只读工具 `stats` 扩展为 77 个（37 读 + 40 写），详见 [2026-12-29-statistics-page-design.zh-CN.md](./2026-12-29-statistics-page-design.zh-CN.md)。

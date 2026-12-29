@@ -3,7 +3,7 @@
 [中文版](./2026-12-29-statistics-page-design.zh-CN.md)
 
 - **Date:** 2026-12-29
-- **Status:** Proposed (Pending Review)
+- **Status:** Implemented (Current)
 - **Builds On:**
   - `docs/design/2026-12-22-tlmc-autosolver-design.md`
   - `docs/design/2026-12-25-dashboard-v2-fullstack-completion-design.md`
