@@ -24,6 +24,7 @@ def test_all_expected_actions_are_registered():
     expected_reads = {
         "status",
         "quota",
+        "stats",
         "system.health",
         "sync_runs.list",
         "routing.capabilities",

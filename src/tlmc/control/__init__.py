@@ -14,5 +14,6 @@ def register_all() -> None:
         providers_ops,
         queries,
         routing_ops,
+        stats_ops,
         system_ops,
     )
