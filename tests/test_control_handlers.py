@@ -256,7 +256,7 @@ def test_problems_list_triaged_filter_sqlite():
 
 def test_problems_list_timestamps_sqlite():
     import uuid
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
     from sqlalchemy import create_engine, text
 
@@ -327,7 +327,7 @@ def test_problems_list_timestamps_sqlite():
             )
         )
 
-    t0 = datetime(2026, 12, 28, 10, 0, 0, tzinfo=timezone.utc)
+    t0 = datetime(2026, 12, 28, 10, 0, 0, tzinfo=UTC)
     t_triage_start = t0 + timedelta(minutes=1)
     t_triage_end = t0 + timedelta(minutes=5)
     t_task1 = t0 + timedelta(hours=1)

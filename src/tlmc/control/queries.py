@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -103,9 +103,7 @@ def _max_dt(*vals: Any) -> datetime | None:
     # Guard against mixed naive/aware datetimes in SQLite tests
     has_aware = any(d.tzinfo is not None for d in dts)
     if has_aware:
-        from datetime import timezone
-
-        dts = [d if d.tzinfo is not None else d.replace(tzinfo=timezone.utc) for d in dts]
+        dts = [d if d.tzinfo is not None else d.replace(tzinfo=UTC) for d in dts]
     return max(dts)
 
 
