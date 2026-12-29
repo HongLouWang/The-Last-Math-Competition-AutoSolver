@@ -421,6 +421,46 @@ def status(
         typer.echo(f"  {tid} problem={pid} state={state} round={rnd}" + (f" reason={reason}" if reason else ""))
 
 
+def _parse_cli_dt(raw: str | None) -> datetime | None:
+    if raw is None:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise typer.BadParameter(f"not an ISO-8601 datetime: {raw!r}") from exc
+
+
+@app.command("stats")
+def stats_cmd(
+    range_: str = typer.Option("all", "--range", help="all | 24h | 7d | 30d (ignored when --since is set)"),
+    since: str | None = typer.Option(None, "--since", help="ISO-8601 start; implies a custom range"),
+    until: str | None = typer.Option(None, "--until", help="ISO-8601 end (exclusive) for a custom range"),
+    tz: str = typer.Option("UTC", "--tz", help="IANA time zone for daily buckets"),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
+    """Show problem outcome and AI usage statistics."""
+    from tlmc.stats import StatsParamError, StatsParams, compute_stats
+    from tlmc.stats_render import render_stats
+
+    params = StatsParams(
+        range="custom" if since else range_,
+        since=_parse_cli_dt(since),
+        until=_parse_cli_dt(until),
+        tz=tz,
+    )
+    c = build_context()
+    try:
+        with session_scope(c.engine) as s:
+            payload = compute_stats(s, params)
+    except StatsParamError as exc:
+        typer.echo(f"error: {exc.code}: {exc.detail}", err=True)
+        raise typer.Exit(2) from exc
+    if as_json:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    render_stats(payload)
+
+
 @problem_app.command("show")
 def problem_show(
     problem_id: str,

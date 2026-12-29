@@ -231,6 +231,12 @@ tlmc account enable codex-1
 tlmc account remove codex-1 --purge-sandbox
 ```
 
+#### 统计（`tlmc stats`）
+
+`tlmc stats` 输出问题结论（全量快照：已证明 / 已证伪 / 按类别统计的不可证 / 无结论 / 进行中、分诊（triage）、评审通过率、PR 漏斗、按模型与 Agent 统计的 Prover 成功率）以及指定时间窗口内的 AI 用量（`--range all|24h|7d|30d`，或使用 `--since/--until` 指定自定义窗口；`--tz` 设置按天分桶所用的时区）。`--json` 输出与 `stats` 控制动作、`GET /api/v1/stats` 及 `stats` MCP 工具完全相同的载荷。Dashboard/Terminal 的响应在 Redis 中缓存 60 秒；“刷新”按钮会绕过缓存。
+
+`llm_calls` 统计的是助手轮次：codex 只计外层 `turn.completed` 轮次，mcode 以及缺少逐步用量的 Agent 在 0009 之前的历史数据均为近似值。尚未归档的运行会计入“无调用计数的运行”。
+
 ### 3.4 Agent 预设与角色路由（`tlmc profile`、`tlmc role`）
 
 支持的 `selection_policy` 选号策略：
@@ -338,7 +344,7 @@ AutoSolver 本身**不暴露任何 HTTP 服务**。Dashboard Server 通过签名
 
 ### 4.3 Dashboard Streamable HTTP MCP 服务器（`/mcp`）
 
-`Dashboard-Server` 原生内置了无状态 **Streamable HTTP MCP 服务器**，挂载于 `/mcp`（及 `/mcp/`），复用同一条签名 Redis Streams 控制通道暴露 **76 个 1:1 扁平工具**（36 个只读 + 40 个写操作）及只读 `tlmc://*` 资源，无需客户端本地桥接或额外防火墙端口，且在多 Worker Uvicorn 与 Apache `mod_proxy_http` 反代下稳定运行。
+`Dashboard-Server` 原生内置了无状态 **Streamable HTTP MCP 服务器**，挂载于 `/mcp`（及 `/mcp/`），复用同一条签名 Redis Streams 控制通道暴露 **77 个 1:1 扁平工具**（37 个只读 + 40 个写操作）及只读 `tlmc://*` 资源，无需客户端本地桥接或额外防火墙端口，且在多 Worker Uvicorn 与 Apache `mod_proxy_http` 反代下稳定运行。
 
 - **客户端接入配置（Antigravity / Claude Code / Cursor）**：
   ```json

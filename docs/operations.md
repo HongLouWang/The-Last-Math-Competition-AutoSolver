@@ -245,6 +245,12 @@ tlmc account enable codex-1
 tlmc account remove codex-1 --purge-sandbox
 ```
 
+#### Statistics (`tlmc stats`)
+
+`tlmc stats` prints problem outcomes (full snapshot: proved / disproved / unprovable by category / no conclusion / in progress, triage, review pass rates, PR funnel, prover success by model and agent) and AI usage for a time window (`--range all|24h|7d|30d`, or `--since/--until` for a custom window; `--tz` sets the daily bucket zone). `--json` emits the same payload served by the `stats` control action, `GET /api/v1/stats`, and the `stats` MCP tool. Dashboard/Terminal responses are cached in Redis for 60 s; the Refresh button bypasses the cache.
+
+`llm_calls` counts assistant turns; codex counts only outer `turn.completed` turns, and mcode plus pre-0009 history for agents without per-step usage are approximations. Runs not yet archived show up as "runs without call counts".
+
 ### 3.4 Agent Profiles & Role Routing (`tlmc profile`, `tlmc role`)
 
 Supported `selection_policy` values:
@@ -371,7 +377,7 @@ RPC (`tlmc:ctl:*`):
 
 ### 4.3 Dashboard Streamable HTTP MCP Server (`/mcp`)
 
-`Dashboard-Server` also embeds a stateless **Streamable HTTP MCP server** at `/mcp` (and `/mcp/`) that exposes **76 1:1 flat tools** (36 read + 40 write) and read-only `tlmc://*` resources over the same signed Redis Streams control channel, requiring no local wrapper or extra ports and working safely across multi-worker Uvicorn and Apache `mod_proxy_http`.
+`Dashboard-Server` also embeds a stateless **Streamable HTTP MCP server** at `/mcp` (and `/mcp/`) that exposes **77 1:1 flat tools** (37 read + 40 write) and read-only `tlmc://*` resources over the same signed Redis Streams control channel, requiring no local wrapper or extra ports and working safely across multi-worker Uvicorn and Apache `mod_proxy_http`.
 
 - **Client setup (Antigravity / Claude Code / Cursor):**
   ```json

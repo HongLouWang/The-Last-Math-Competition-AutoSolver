@@ -39,12 +39,12 @@ TLMC_TEST_PG_URL=postgresql://... .venv/bin/pytest -m integration
 | resumer | `tlmc run resumer` | 每 60 秒轮询：重启崩溃任务、恢复 `PAUSED_QUOTA` / `PAUSED_MANUAL` 任务、重试待提交记录 |
 | pr-tracker | `tlmc run pr-tracker` | 轮询已提交 PR；合并或关闭时调用 `src/tlmc/hooks.py` |
 | pr-rework | `tlmc run pr-rework` | 检测被拒 PR、汇总可执行反馈并发起返工任务 |
-| control | `tlmc run control` | 处理面向 Dashboard / Terminal 客户端以及 Dashboard Server 内置无状态 Streamable HTTP MCP 服务器（`/mcp`，76 个 1:1 工具 + `tlmc://*` 资源）的签名 Redis Streams RPC（`tlmc:ctl:*`） |
+| control | `tlmc run control` | 处理面向 Dashboard / Terminal 客户端以及 Dashboard Server 内置无状态 Streamable HTTP MCP 服务器（`/mcp`，77 个 1:1 工具 + `tlmc://*` 资源）的签名 Redis Streams RPC（`tlmc:ctl:*`） |
 | archiver | `tlmc run archiver` | 消费 `tlmc:archive:queue`，归档 Agent 上下文并构建全文索引 |
 | worker | `tlmc worker <task_id>` | 单任务状态机：Prover → 确定性校验 → Reviewer → Submit |
 | triage | `tlmc triage-batch` | 低成本批量评估猜想并写入 `problems.triage_score` |
 
-常用命令：`tlmc status`、`tlmc quota`、`tlmc pause drain|stop|none`、`tlmc task show|start|pin|unpin <id>`、
+常用命令：`tlmc status`、`tlmc quota`、`tlmc stats [--range all|24h|7d|30d] [--since ISO] [--json]`、`tlmc pause drain|stop|none`、`tlmc task show|start|pin|unpin <id>`、
 `tlmc problem show|reset <id>`、`tlmc submit <task>`（当 `submit.mode = "manual"` 时批准提交）、
 `tlmc rework status|unlock`、`tlmc control call`、`tlmc init`、`tlmc db upgrade`、`tlmc doctor`、`tlmc demo`、
 `tlmc provider|account|profile|role|github|routing`、

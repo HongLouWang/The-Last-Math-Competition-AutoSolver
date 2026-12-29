@@ -132,6 +132,7 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
    ```bash
    tlmc sync
    tlmc status
+   tlmc stats   # 问题结论与 AI 用量统计
    ```
 6. 启动后台服务（安全锁机制：除非 `var/autostart` 文件存在，否则后台守护进程不会自动启动）：
    ```bash
@@ -150,7 +151,7 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 使用 `git submodule update --init --recursive` 初始化可选的监控与控制客户端：
 
-- **[Dashboard Server](The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.zh-CN.md)** — 基于 Django + Uvicorn (ASGI) 的 API 服务端，通过签名 Redis Streams 控制通道（`tlmc:ctl:*`）与 AutoSolver 通信，并在 `/mcp` 内置无状态 Streamable HTTP MCP 服务器（76 个 1:1 工具 + `tlmc://*` 资源）。
+- **[Dashboard Server](The-Last-Math-Competition-AutoSolver-Dashboard-Server/README.zh-CN.md)** — 基于 Django + Uvicorn (ASGI) 的 API 服务端，通过签名 Redis Streams 控制通道（`tlmc:ctl:*`）与 AutoSolver 通信，并在 `/mcp` 内置无状态 Streamable HTTP MCP 服务器（77 个 1:1 工具 + `tlmc://*` 资源）。
 - **[Dashboard Frontend](The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/README.zh-CN.md)** — 基于 React + TypeScript + Vite 的 Web 前端，内置中英双语（`en`/`zh`）、深浅主题与零外部 CDN 自托管静态资源。
 - **[Terminal TUI](The-Last-Math-Competition-AutoSolver-Terminal/README.zh-CN.md)** — 跨平台 Python Rich + Textual 终端客户端，与 Web Dashboard 功能完全对齐，支持系统原生凭据库与独立可执行文件。
 
