@@ -429,7 +429,7 @@ def handle_tasks_list(ctx: Any, body: TasksListBody, _actor: str) -> dict[str, A
         if body.problem_id:
             q = q.where(Task.problem_id == body.problem_id)
         total = s.scalar(select(func.count()).select_from(q.subquery())) or 0
-        rows = list(s.scalars(q.order_by(Task.created_at.desc()).limit(body.limit).offset(body.offset)))
+        rows = list(s.scalars(q.order_by(Task.created_at.desc(), Task.id.desc()).limit(body.limit).offset(body.offset)))
         items = [
             {
                 **_row(
