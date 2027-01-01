@@ -22,3 +22,6 @@ The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/
 The-Last-Math-Competition-AutoSolver-Terminal/
 captures/
 out/
+docs/wiki/node_modules/
+docs/wiki/.vitepress/cache/
+docs/wiki/.vitepress/dist/
