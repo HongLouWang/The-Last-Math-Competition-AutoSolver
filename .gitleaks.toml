@@ -47,6 +47,7 @@ regex = '''\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b
 [rules.allowlist]
 commits = [
   "daf36f8392545ac89728adc15883f9c7fa2dda17", # dummy fixture IPs in plan doc, replaced in 12a12e4
+  "307a9f5047ea2827878310c30b65bd11f8fc00f3", # RFC 5737 TEST-NET-3 dummy IP in test_wiki_tooling.py, replaced in 0639b1a
 ]
 regexes = [
   '''\b127\.0\.0\.1\b''',
