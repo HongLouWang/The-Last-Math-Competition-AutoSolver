@@ -1,6 +1,6 @@
 # TLMC AutoSolver (`tlmc`)
 
-[English](./README.md)
+[English](./README.md) | [在线架构百科 Wiki (GitHub Pages)](https://honglouwang.github.io/The-Last-Math-Competition-AutoSolver/zh/) | [仓库内 Wiki (`docs/wiki/`)](./docs/wiki/zh/index.md)
 
 面向 [The Last Math Competition](https://github.com/RSI-Labs/The-Last-Math-Competition) 的**非官方**自动化证明、确定性校验与独立评审流水线。
 
@@ -159,6 +159,7 @@ export TLMC_REDIS_URL="redis://127.0.0.1:6379/0"
 
 ## 进阶文档
 
+- **[项目全栈架构百科 Wiki (DeepWiki)](https://honglouwang.github.io/The-Last-Math-Competition-AutoSolver/zh/)**（[English](https://honglouwang.github.io/The-Last-Math-Competition-AutoSolver/) | [仓库内 Markdown 版](docs/wiki/zh/index.md)）— 含交互式 Mermaid 架构图与源码精准跳转，覆盖全栈统一视图、核心引擎（`tlmc`）、Dashboard 服务端（`/mcp`）、Web 前端与 Terminal TUI。
 - [运维与统一 AI 路由手册](docs/operations.zh-CN.md)（[English](docs/operations.md)）— Docker 部署拓扑、supervisord 控制、环境变量、4 层 AI 路由（`provider`/`account`/`profile`/`role`）、6 项模型计费、GitHub 凭证池、PR 返工与 Redis 控制通道。
 - [威胁模型与安全边界](docs/threat-model.zh-CN.md)（[English](docs/threat-model.md)）— 提示词注入防线、沙箱隔离与提交门禁。
 - [架构设计文档索引](docs/design/README.zh-CN.md)（[English](docs/design/README.md)）— 核心流水线、统一 4 层 AI 路由与 6 项计费规范、PR 返工与 Dashboard v2 设计文档。

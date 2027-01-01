@@ -3,7 +3,7 @@
 [中文版](./2027-01-01-deepwiki-static-wiki-design.zh-CN.md)
 
 - **Date:** 2027-01-01
-- **Status:** Approved (In Implementation)
+- **Status:** Implemented (Current)
 - **Builds On:**
   - `docs/design/2026-12-22-tlmc-autosolver-design.md`
   - `docs/design/2026-12-25-dashboard-v2-fullstack-completion-design.md`
@@ -226,3 +226,4 @@ OPENAI_API_KEY="..." \
 npm --prefix docs/wiki ci
 npm --prefix docs/wiki run build
 ```
+

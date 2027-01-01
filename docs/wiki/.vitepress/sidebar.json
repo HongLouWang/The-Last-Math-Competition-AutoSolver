@@ -1,0 +1,844 @@
+{
+  "/fullstack/": [
+    {
+      "text": "Full-Stack",
+      "items": [
+        {
+          "text": "Overview",
+          "link": "/fullstack/"
+        }
+      ]
+    },
+    {
+      "text": "Project Overview",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Introduction to TLMC AutoSolver",
+          "link": "/fullstack/01-introduction"
+        },
+        {
+          "text": "Getting Started & Quickstart",
+          "link": "/fullstack/02-getting-started"
+        }
+      ]
+    },
+    {
+      "text": "System Architecture",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Full-Stack Topology & Data Flow",
+          "link": "/fullstack/03-full-stack-topology"
+        },
+        {
+          "text": "Core Engine & Worker State Machine",
+          "link": "/fullstack/04-core-engine-state-machine"
+        },
+        {
+          "text": "Unified 4-Layer AI Routing & Pricing",
+          "link": "/fullstack/05-unified-ai-routing"
+        }
+      ]
+    },
+    {
+      "text": "Core Proving Logic",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Agent Orchestration (zcode, agy, claudecode)",
+          "link": "/fullstack/06-agent-orchestration"
+        },
+        {
+          "text": "Deterministic Verification & Checker",
+          "link": "/fullstack/07-verification-pipeline"
+        },
+        {
+          "text": "PR Rework & Feedback Loop",
+          "link": "/fullstack/08-rework-policy-engine"
+        }
+      ]
+    },
+    {
+      "text": "Control Interfaces",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Dashboard Server & MCP Integration",
+          "link": "/fullstack/09-dashboard-server-mcp"
+        },
+        {
+          "text": "Web Frontend: React & Vite",
+          "link": "/fullstack/10-web-frontend-architecture"
+        },
+        {
+          "text": "Terminal TUI: Rich & Textual",
+          "link": "/fullstack/11-terminal-tui-client"
+        }
+      ]
+    },
+    {
+      "text": "Deployment & Operations",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Infrastructure & Docker Deployment",
+          "link": "/fullstack/12-infrastructure-deployment"
+        },
+        {
+          "text": "Security Boundaries & Threat Model",
+          "link": "/fullstack/13-security-threat-model"
+        }
+      ]
+    }
+  ],
+  "/core/": [
+    {
+      "text": "Core Engine",
+      "items": [
+        {
+          "text": "Overview",
+          "link": "/core/"
+        }
+      ]
+    },
+    {
+      "text": "Project Overview",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Introduction to TLMC AutoSolver",
+          "link": "/core/01-introduction"
+        },
+        {
+          "text": "Quickstart & Installation",
+          "link": "/core/02-quickstart-guide"
+        }
+      ]
+    },
+    {
+      "text": "System Architecture",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Worker State Machine",
+          "link": "/core/03-worker-state-machine"
+        },
+        {
+          "text": "Background Services & Process Layout",
+          "link": "/core/04-process-layout-services"
+        }
+      ]
+    },
+    {
+      "text": "Core Proving & Verification",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Deterministic Verification Gate",
+          "link": "/core/05-deterministic-checker"
+        },
+        {
+          "text": "Isolated AI Reviewer",
+          "link": "/core/06-independent-reviewer"
+        },
+        {
+          "text": "AI Agent Adapters",
+          "link": "/core/07-agent-implementations"
+        }
+      ]
+    },
+    {
+      "text": "Data & AI Routing",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Unified 4-Layer AI Routing",
+          "link": "/core/08-unified-ai-routing"
+        },
+        {
+          "text": "Database Schema & Persistence",
+          "link": "/core/09-database-schema-persistence"
+        },
+        {
+          "text": "Workspace & Artifact Management",
+          "link": "/core/10-workspace-management"
+        }
+      ]
+    },
+    {
+      "text": "Operations & Deployment",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Deployment & Infrastructure",
+          "link": "/core/11-deployment-infrastructure"
+        },
+        {
+          "text": "Security Boundaries & Isolation",
+          "link": "/core/12-security-isolation"
+        }
+      ]
+    }
+  ],
+  "/dashboard-server/": [
+    {
+      "text": "Dashboard Server",
+      "items": [
+        {
+          "text": "Overview",
+          "link": "/dashboard-server/"
+        }
+      ]
+    },
+    {
+      "text": "Project Overview",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Introduction to TLMC Dashboard",
+          "link": "/dashboard-server/01-introduction"
+        },
+        {
+          "text": "Security & Authentication",
+          "link": "/dashboard-server/02-security-model"
+        }
+      ]
+    },
+    {
+      "text": "System Architecture",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Backend System Design",
+          "link": "/dashboard-server/03-backend-design"
+        },
+        {
+          "text": "Streamable HTTP MCP Server",
+          "link": "/dashboard-server/04-mcp-server-architecture"
+        }
+      ]
+    },
+    {
+      "text": "Core Features",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Facade RPC System",
+          "link": "/dashboard-server/05-facade-rpc-system"
+        },
+        {
+          "text": "MCP Tools & Resources",
+          "link": "/dashboard-server/06-mcp-tools-resources"
+        },
+        {
+          "text": "Audit Logging & Redaction",
+          "link": "/dashboard-server/07-audit-logging"
+        }
+      ]
+    },
+    {
+      "text": "Data Management & Flow",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Redis Control Channel & Streams",
+          "link": "/dashboard-server/08-redis-control-channel"
+        },
+        {
+          "text": "Local Database & State",
+          "link": "/dashboard-server/09-database-schema"
+        }
+      ]
+    },
+    {
+      "text": "Deployment & Infrastructure",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Docker & Compose Deployment",
+          "link": "/dashboard-server/10-docker-deployment"
+        },
+        {
+          "text": "Production Hardening",
+          "link": "/dashboard-server/11-production-configuration"
+        }
+      ]
+    }
+  ],
+  "/dashboard-frontend/": [
+    {
+      "text": "Web Frontend",
+      "items": [
+        {
+          "text": "Overview",
+          "link": "/dashboard-frontend/"
+        }
+      ]
+    },
+    {
+      "text": "Project Overview",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Project Introduction",
+          "link": "/dashboard-frontend/01-project-introduction"
+        },
+        {
+          "text": "Getting Started",
+          "link": "/dashboard-frontend/02-getting-started"
+        }
+      ]
+    },
+    {
+      "text": "System Architecture",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Frontend Architecture",
+          "link": "/dashboard-frontend/03-frontend-architecture"
+        },
+        {
+          "text": "State Management & Telemetry",
+          "link": "/dashboard-frontend/04-state-management-telemetry"
+        }
+      ]
+    },
+    {
+      "text": "Core Features & Monitoring",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Problem Lifecycle Monitoring",
+          "link": "/dashboard-frontend/05-problem-lifecycle-monitoring"
+        },
+        {
+          "text": "Task Execution & Tracing",
+          "link": "/dashboard-frontend/06-task-execution-tracing"
+        },
+        {
+          "text": "Activity & Audit Logs",
+          "link": "/dashboard-frontend/07-activity-audit-logs"
+        }
+      ]
+    },
+    {
+      "text": "AI & Routing Control",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "AI Providers & Models",
+          "link": "/dashboard-frontend/08-ai-providers-models"
+        },
+        {
+          "text": "Role Routing & Agent Profiles",
+          "link": "/dashboard-frontend/09-role-routing-profiles"
+        }
+      ]
+    },
+    {
+      "text": "Deployment & Infrastructure",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Docker Deployment Strategies",
+          "link": "/dashboard-frontend/10-docker-deployment-strategies"
+        },
+        {
+          "text": "Security & Access Control",
+          "link": "/dashboard-frontend/11-security-access-control"
+        }
+      ]
+    }
+  ],
+  "/terminal/": [
+    {
+      "text": "Terminal TUI",
+      "items": [
+        {
+          "text": "Overview",
+          "link": "/terminal/"
+        }
+      ]
+    },
+    {
+      "text": "Overview",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Introduction",
+          "link": "/terminal/01-introduction"
+        },
+        {
+          "text": "Getting Started & CLI Usage",
+          "link": "/terminal/02-getting-started"
+        }
+      ]
+    },
+    {
+      "text": "System Architecture",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Application Lifecycle & State",
+          "link": "/terminal/03-application-lifecycle"
+        },
+        {
+          "text": "API & Networking Layer",
+          "link": "/terminal/04-api-networking-layer"
+        },
+        {
+          "text": "Security & Credential Storage",
+          "link": "/terminal/05-security-credentials"
+        }
+      ]
+    },
+    {
+      "text": "Core Features",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Problem & Task Management",
+          "link": "/terminal/06-problem-task-management"
+        },
+        {
+          "text": "AI Routing & Account Management",
+          "link": "/terminal/07-ai-routing-accounts"
+        },
+        {
+          "text": "GitHub Integration & Proofs",
+          "link": "/terminal/08-github-integration"
+        }
+      ]
+    },
+    {
+      "text": "UI & UX Internals",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "TUI Components & Theming",
+          "link": "/terminal/09-tui-components-theming"
+        },
+        {
+          "text": "I18n & Localization",
+          "link": "/terminal/10-i18n-localization"
+        }
+      ]
+    },
+    {
+      "text": "Deployment & Infrastructure",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Build System & Distribution",
+          "link": "/terminal/11-build-distribution"
+        }
+      ]
+    }
+  ],
+  "/zh/fullstack/": [
+    {
+      "text": "全栈视图",
+      "items": [
+        {
+          "text": "板块概览",
+          "link": "/zh/fullstack/"
+        }
+      ]
+    },
+    {
+      "text": "项目概览与系统架构",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "项目简介与核心理念",
+          "link": "/zh/fullstack/01-project-intro"
+        },
+        {
+          "text": "全栈系统拓扑架构",
+          "link": "/zh/fullstack/02-system-topology"
+        },
+        {
+          "text": "任务 Worker 状态机",
+          "link": "/zh/fullstack/03-state-machine-worker"
+        }
+      ]
+    },
+    {
+      "text": "核心引擎 (Core Engine)",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "统一 4 层 AI 路由与 6 项计费模型",
+          "link": "/zh/fullstack/04-ai-routing-pricing"
+        },
+        {
+          "text": "确定性校验机制",
+          "link": "/zh/fullstack/05-deterministic-checker"
+        },
+        {
+          "text": "PR 拒稿检测与自动返工流水线",
+          "link": "/zh/fullstack/06-rework-system"
+        }
+      ]
+    },
+    {
+      "text": "数据管理与通信",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "数据库 Schema 与持久化模型",
+          "link": "/zh/fullstack/07-db-schema-models"
+        },
+        {
+          "text": "基于 Redis Streams 的签名 RPC 通信",
+          "link": "/zh/fullstack/08-redis-rpc-streams"
+        }
+      ]
+    },
+    {
+      "text": "客户端与交互界面",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "React Web 控制台前端",
+          "link": "/zh/fullstack/09-dashboard-web-frontend"
+        },
+        {
+          "text": "Terminal TUI 终端客户端",
+          "link": "/zh/fullstack/10-terminal-tui-client"
+        },
+        {
+          "text": "内置 MCP 服务器与工具集成",
+          "link": "/zh/fullstack/11-mcp-server-integration"
+        }
+      ]
+    },
+    {
+      "text": "运维部署与安全",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "多环境部署与运维指南",
+          "link": "/zh/fullstack/12-deployment-guide"
+        },
+        {
+          "text": "威胁模型与安全边界",
+          "link": "/zh/fullstack/13-security-threat-model"
+        }
+      ]
+    }
+  ],
+  "/zh/core/": [
+    {
+      "text": "核心引擎",
+      "items": [
+        {
+          "text": "板块概览",
+          "link": "/zh/core/"
+        }
+      ]
+    },
+    {
+      "text": "项目概览",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "项目简介与核心理念",
+          "link": "/zh/core/01-project-intro"
+        },
+        {
+          "text": "快速上手指南",
+          "link": "/zh/core/02-quick-start"
+        }
+      ]
+    },
+    {
+      "text": "系统架构与流程",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "系统核心架构",
+          "link": "/zh/core/03-core-architecture"
+        },
+        {
+          "text": "任务状态机 (Worker Pipeline)",
+          "link": "/zh/core/04-worker-state-machine"
+        },
+        {
+          "text": "确定性校验机制",
+          "link": "/zh/core/05-deterministic-checker"
+        }
+      ]
+    },
+    {
+      "text": "AI 模型与路由管理",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "统一 AI 路由与计费系统",
+          "link": "/zh/core/06-unified-ai-routing"
+        },
+        {
+          "text": "账号池与配额管理",
+          "link": "/zh/core/07-account-pool-management"
+        }
+      ]
+    },
+    {
+      "text": "数据管理与存储",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "数据库模型与持久化",
+          "link": "/zh/core/08-database-schema"
+        },
+        {
+          "text": "工作区与沙箱隔离",
+          "link": "/zh/core/09-workspace-layout"
+        }
+      ]
+    },
+    {
+      "text": "运维与开发指南",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "运维与 CLI 参考",
+          "link": "/zh/core/10-deployment-ops"
+        },
+        {
+          "text": "开发者与 Agent 协作指南",
+          "link": "/zh/core/11-agent-dev-guide"
+        }
+      ]
+    }
+  ],
+  "/zh/dashboard-server/": [
+    {
+      "text": "Dashboard 后端",
+      "items": [
+        {
+          "text": "板块概览",
+          "link": "/zh/dashboard-server/"
+        }
+      ]
+    },
+    {
+      "text": "项目概览与架构",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "项目简介",
+          "link": "/zh/dashboard-server/01-project-intro"
+        },
+        {
+          "text": "系统架构综述",
+          "link": "/zh/dashboard-server/02-system-architecture"
+        }
+      ]
+    },
+    {
+      "text": "核心业务逻辑",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "Facade RPC 映射系统",
+          "link": "/zh/dashboard-server/03-facade-rpc-system"
+        },
+        {
+          "text": "MCP 服务器实现",
+          "link": "/zh/dashboard-server/04-mcp-server-integration"
+        },
+        {
+          "text": "审计日志与安全机制",
+          "link": "/zh/dashboard-server/05-audit-and-security"
+        }
+      ]
+    },
+    {
+      "text": "数据流与后端集成",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "后端连接与健康检查",
+          "link": "/zh/dashboard-server/06-backend-connectivity"
+        },
+        {
+          "text": "数据模型与本地存储",
+          "link": "/zh/dashboard-server/07-data-models-storage"
+        }
+      ]
+    },
+    {
+      "text": "部署与运维",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "部署指南",
+          "link": "/zh/dashboard-server/08-deployment-guide"
+        },
+        {
+          "text": "配置与密钥管理",
+          "link": "/zh/dashboard-server/09-configuration-secrets"
+        }
+      ]
+    }
+  ],
+  "/zh/dashboard-frontend/": [
+    {
+      "text": "Web 前端",
+      "items": [
+        {
+          "text": "板块概览",
+          "link": "/zh/dashboard-frontend/"
+        }
+      ]
+    },
+    {
+      "text": "项目概览",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "项目简介与愿景",
+          "link": "/zh/dashboard-frontend/01-project-intro"
+        },
+        {
+          "text": "快速上手指南",
+          "link": "/zh/dashboard-frontend/02-getting-started"
+        }
+      ]
+    },
+    {
+      "text": "系统架构与设计",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "系统架构与数据流",
+          "link": "/zh/dashboard-frontend/03-system-architecture"
+        },
+        {
+          "text": "状态管理与 API 客户端",
+          "link": "/zh/dashboard-frontend/04-state-management-api"
+        }
+      ]
+    },
+    {
+      "text": "核心功能模块",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "题目与任务监控",
+          "link": "/zh/dashboard-frontend/05-problem-task-management"
+        },
+        {
+          "text": "AI 模型路由与配置",
+          "link": "/zh/dashboard-frontend/06-ai-routing-config"
+        },
+        {
+          "text": "GitHub 凭据与 PR 追踪",
+          "link": "/zh/dashboard-frontend/07-github-integration"
+        }
+      ]
+    },
+    {
+      "text": "前端组件与交互",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "UI 组件库与设计规范",
+          "link": "/zh/dashboard-frontend/08-component-library"
+        },
+        {
+          "text": "多语言与主题系统",
+          "link": "/zh/dashboard-frontend/09-i18n-theming"
+        }
+      ]
+    },
+    {
+      "text": "部署与运维",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "部署与环境配置",
+          "link": "/zh/dashboard-frontend/10-deployment-guide"
+        }
+      ]
+    }
+  ],
+  "/zh/terminal/": [
+    {
+      "text": "终端 TUI",
+      "items": [
+        {
+          "text": "板块概览",
+          "link": "/zh/terminal/"
+        }
+      ]
+    },
+    {
+      "text": "项目概览与架构",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "项目简介",
+          "link": "/zh/terminal/01-project-intro"
+        },
+        {
+          "text": "系统架构设计",
+          "link": "/zh/terminal/02-system-architecture"
+        }
+      ]
+    },
+    {
+      "text": "核心功能与逻辑",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "身份验证与凭据存储",
+          "link": "/zh/terminal/03-auth-credential-management"
+        },
+        {
+          "text": "API 发现与 TLS 策略",
+          "link": "/zh/terminal/04-api-discovery-tls"
+        },
+        {
+          "text": "状态管理与遥测",
+          "link": "/zh/terminal/05-state-telemetry"
+        }
+      ]
+    },
+    {
+      "text": "前端组件与交互",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "终端 Shell 与导航控制",
+          "link": "/zh/terminal/06-tui-shell-navigation"
+        },
+        {
+          "text": "视图组件详解",
+          "link": "/zh/terminal/07-view-components"
+        },
+        {
+          "text": "多语言与主题系统",
+          "link": "/zh/terminal/08-i18n-theming"
+        }
+      ]
+    },
+    {
+      "text": "开发与部署",
+      "collapsed": false,
+      "items": [
+        {
+          "text": "CLI 用法与环境变量",
+          "link": "/zh/terminal/09-cli-usage-env"
+        },
+        {
+          "text": "CI/CD 与构建流程",
+          "link": "/zh/terminal/10-ci-cd-pipeline"
+        }
+      ]
+    }
+  ]
+}

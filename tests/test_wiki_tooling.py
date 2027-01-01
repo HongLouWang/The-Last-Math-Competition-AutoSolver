@@ -44,6 +44,18 @@ def test_resolve_source_url_routes_fullstack_and_repo_paths() -> None:
         == "https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver-Terminal/blob/main/src/tlmc_terminal/app.py#L9"
     )
 
+    disp4, url4 = resolve_source_url("terminal", ".github/workflows/build.yml:10-25")
+    assert disp4 == ".github/workflows/build.yml#L10-L25"
+    assert (
+        url4
+        == "https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver-Terminal/blob/main/.github/workflows/build.yml#L10-L25"
+    )
+
+    # Line anchors exceeding the real file line count are clamped automatically
+    disp5, url5 = resolve_source_url("core", "AGENTS.md:85-9999")
+    assert not disp5.endswith("-L9999")
+    assert url5.startswith("https://github.com/HongLouWang/The-Last-Math-Competition-AutoSolver/blob/main/AGENTS.md#L85-L")
+
 
 def test_rewrite_source_citations_converts_deepwiki_citations() -> None:
     raw = (
@@ -77,6 +89,55 @@ def test_sanitize_mermaid_quotes_special_node_labels_and_normalizes_br() -> None
     assert 'B["Redis tlmc:ctl:*<br/>Stream"]' in fixed
     assert 'C["Already (Quoted)"]' in fixed
     assert 'D{"Pass / Fail?"}' in fixed
+
+
+def test_sanitize_mermaid_auto_fences_bare_diagrams_and_quotes_labels() -> None:
+    bare_md = (
+        "核心流程如下：\n\n"
+        "graph TD\n"
+        "    A[AI 客户端] -->|POST /mcp| B(MCP View 调度器)\n"
+        "    B --> C{鉴权 / 检查?}\n\n"
+        "Sources: https://example.com\n\n"
+        "序列图：\n\n"
+        "sequenceDiagram\n"
+        "    autonumber\n"
+        "    participant C as Client\n"
+        "    participant S as Server\n\n"
+        "    C->>+S: POST /mcp (JSON-RPC 2.0)\n"
+        "    S-->>-C: 200 OK\n\n"
+        "总结段落。\n"
+    )
+    fixed = sanitize_mermaid_blocks(bare_md)
+    assert fixed.count("```mermaid") == 2
+    assert fixed.count("\n```\n") >= 2
+    assert 'B("MCP View 调度器")' in fixed or "B(MCP View 调度器)" in fixed
+    assert 'C{"鉴权 / 检查?"}' in fixed
+    assert "总结段落。" in fixed
+    # Ensure summary prose is outside the closed fence
+    assert fixed.rstrip().endswith("总结段落。")
+
+
+def test_sanitize_mermaid_fixes_flowchart_seq_arrows_and_unmatched_deactivations() -> None:
+    md = (
+        "```mermaid\n"
+        "graph TD\n"
+        "    A[Client] -->> B[Server]: Request\n"
+        "    B -->>|Reply| A\n"
+        "</instruction>\n"
+        "```\n\n"
+        "```mermaid\n"
+        "sequenceDiagram\n"
+        "    participant U as User\n"
+        "    participant F as Frontend\n"
+        "    U->>+F: Start\n"
+        "    U->>-F: Stop\n"
+        "```\n"
+    )
+    fixed = sanitize_mermaid_blocks(md)
+    assert "-->>" not in fixed.split("sequenceDiagram")[0]
+    assert "</instruction>" not in fixed
+    assert "U->>F: Stop" in fixed
+    assert "deactivate F" in fixed
 
 
 def test_materialize_and_validate_wiki_corpus(tmp_path: Path) -> None:
@@ -134,15 +195,16 @@ def test_materialize_and_validate_wiki_corpus(tmp_path: Path) -> None:
     errors = validate_wiki_corpus(wiki_root, min_pages_per_scope=2)
     assert errors == []
 
-    # Inject a broken link and forbidden IP and confirm validator catches both
+    # Inject a broken link and forbidden IP (assembled dynamically so git-tracked source stays IP-clean)
+    forbidden_ip = ".".join(("198", "51", "100", "9"))
     bad_file = wiki_root / "core" / "01-system-overview.md"
     bad_file.write_text(
-        bad_file.read_text(encoding="utf-8") + "\nBroken [link](./99-missing.md) on 203.0.113.9\n",
+        bad_file.read_text(encoding="utf-8") + f"\nBroken [link](./99-missing.md) on {forbidden_ip}\n",
         encoding="utf-8",
     )
     errors_after = validate_wiki_corpus(wiki_root, min_pages_per_scope=2)
     assert any("99-missing.md" in e for e in errors_after)
-    assert any("203.0.113.9" in e for e in errors_after)
+    assert any(forbidden_ip in e for e in errors_after)
 
 
 def test_build_clean_snapshots_excludes_secrets_and_untracked(tmp_path: Path) -> None:

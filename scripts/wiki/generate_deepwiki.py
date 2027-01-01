@@ -33,6 +33,12 @@ EXCLUDED_PATH_PREFIXES: tuple[str, ...] = (
     "docs/wiki/",
     "docs/archive/",
     "docs/plans/",
+    "docs/design/2026-12-23-account-manager-design",
+    "docs/design/2026-12-26-decouple-coding-agent-and-account-design",
+    "docs/design/2027-01-01-deepwiki-static-wiki-design",
+    "scripts/wiki/",
+    "scripts/generate-wiki.sh",
+    "tests/test_wiki_",
     "The-Last-Math-Competition/",
     "The-Last-Math-Competition-AutoSolver-Dashboard-Server/",
     "The-Last-Math-Competition-AutoSolver-Dashboard-Server-Frontend/",
@@ -62,6 +68,7 @@ EXCLUDED_SUFFIXES: tuple[str, ...] = (
     ".gif",
     ".webp",
     ".ico",
+    ".icns",
     ".woff",
     ".woff2",
     ".ttf",
@@ -109,7 +116,7 @@ def _should_copy(rel_path: str, *, is_core: bool) -> bool:
         return False
     if is_core and any(rel_path.startswith(pfx) for pfx in EXCLUDED_PATH_PREFIXES):
         return False
-    if not is_core and rel_path.startswith(("docs/plans/", "node_modules/", ".venv/")):
+    if not is_core and rel_path.startswith(("docs/plans/", "docs/archive/", "node_modules/", ".venv/")):
         return False
     return True
 
@@ -168,16 +175,127 @@ def build_clean_snapshots(
     return snapshots
 
 
+OPENAI_COMPAT_CLIENTS_INIT = """\"\"\"Unify Adalflow compatible clients with OPENAI_BASE_URL + Chat Completions support.\"\"\"
+
+import os
+from typing import Any, Dict, Optional
+
+from adalflow.components.model_client import AzureAIClient, GoogleGenAIClient
+from adalflow.components.model_client.openai_client import OpenAIClient as _AdalOpenAIClient
+from adalflow.core.types import ModelType
+from openai import AsyncOpenAI, OpenAI
+
+from .anthropic import AnthropicBedrockClient
+from .bedrock import BedrockClient
+from .dashscope import DashscopeClient
+from .google_embedder import GoogleEmbedderClient
+from .litellm import LiteLLMClient
+from .ollama import OllamaClient
+from .openrouter import OpenRouterClient
+
+
+class OpenAIClient(_AdalOpenAIClient):
+    \"\"\"OpenAI-compatible client honoring OPENAI_BASE_URL and /chat/completions for LLM streaming.\"\"\"
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        env_api_key_name: str = "OPENAI_API_KEY",
+        organization: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ):
+        resolved_base = (base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/") + "/"
+        super().__init__(
+            api_key=api_key,
+            base_url=resolved_base,
+            env_api_key_name=env_api_key_name,
+            organization=organization,
+            headers=headers,
+            **kwargs,
+        )
+
+    def init_sync_client(self):
+        api_key = self._api_key or os.getenv(self._env_api_key_name, "dummy")
+        return OpenAI(
+            api_key=api_key,
+            base_url=self.base_url,
+            organization=self.organization,
+            default_headers=self.headers,
+            timeout=180.0,
+        )
+
+    def init_async_client(self):
+        api_key = self._api_key or os.getenv(self._env_api_key_name, "dummy")
+        return AsyncOpenAI(
+            api_key=api_key,
+            base_url=self.base_url,
+            organization=self.organization,
+            default_headers=self.headers,
+            timeout=180.0,
+        )
+
+    def convert_inputs_to_api_kwargs(
+        self,
+        input: Optional[Any] = None,
+        model_kwargs: Dict[str, Any] = {},
+        model_type: ModelType = ModelType.UNDEFINED,
+    ) -> Dict[str, Any]:
+        if model_type == ModelType.LLM:
+            kwargs = dict(model_kwargs)
+            kwargs["messages"] = [{"role": "user", "content": str(input or "")}]
+            return kwargs
+        return super().convert_inputs_to_api_kwargs(
+            input=input,
+            model_kwargs=model_kwargs,
+            model_type=model_type,
+        )
+
+    def call(self, api_kwargs: Dict[str, Any] = {}, model_type: ModelType = ModelType.UNDEFINED):
+        if model_type == ModelType.LLM:
+            return self.sync_client.chat.completions.create(**api_kwargs)
+        return super().call(api_kwargs=api_kwargs, model_type=model_type)
+
+    async def acall(self, api_kwargs: Dict[str, Any] = {}, model_type: ModelType = ModelType.UNDEFINED):
+        if model_type == ModelType.LLM:
+            if self.async_client is None:
+                self.async_client = self.init_async_client()
+            return await self.async_client.chat.completions.create(**api_kwargs)
+        return await super().acall(api_kwargs=api_kwargs, model_type=model_type)
+
+
+OpenAIClient.__name__ = "OpenAIClient"
+
+__all__ = [
+    "AnthropicBedrockClient",
+    "AzureAIClient",
+    "BedrockClient",
+    "DashscopeClient",
+    "GoogleEmbedderClient",
+    "GoogleGenAIClient",
+    "LiteLLMClient",
+    "OllamaClient",
+    "OpenAIClient",
+    "OpenRouterClient",
+]
+"""
+
+
 def _write_deepwiki_configs(
     cfg_dir: Path,
     *,
     embed_model: str,
     models: list[str],
-) -> tuple[Path, Path]:
+) -> tuple[Path, Path, Path]:
     cfg_dir.mkdir(parents=True, exist_ok=True)
     embedder_cfg = {
         "embedder": {
             "client_class": "OpenAIClient",
+            "initialize_kwargs": {
+                "api_key": "${OPENAI_API_KEY}",
+                "base_url": "${OPENAI_BASE_URL}",
+            },
             "batch_size": 100,
             "model_kwargs": {
                 "model": embed_model,
@@ -207,9 +325,11 @@ def _write_deepwiki_configs(
     }
     emb_path = cfg_dir / "embedder.json"
     gen_path = cfg_dir / "generator.json"
+    clients_init_path = cfg_dir / "clients_init.py"
     emb_path.write_text(json.dumps(embedder_cfg, indent=2) + "\n", encoding="utf-8")
     gen_path.write_text(json.dumps(generator_cfg, indent=2) + "\n", encoding="utf-8")
-    return emb_path, gen_path
+    clients_init_path.write_text(OPENAI_COMPAT_CLIENTS_INIT, encoding="utf-8")
+    return emb_path, gen_path, clients_init_path
 
 
 def _http_json(
@@ -252,10 +372,11 @@ def _ensure_deepwiki_image(image: str, staging_dir: Path) -> str:
     if inspect.returncode == 0:
         return image
 
-    print(f"Pulling {image} ...", flush=True)
-    pull = subprocess.run(["docker", "pull", image])
-    if pull.returncode == 0:
-        return image
+    if image != "tlmc-deepwiki-backend:ephemeral":
+        print(f"Pulling {image} ...", flush=True)
+        pull = subprocess.run(["docker", "pull", image])
+        if pull.returncode == 0:
+            return image
 
     print("Pull failed; building backend-only image from AsyncFuncAI/deepwiki-open ...", flush=True)
     src_clone = staging_dir / "deepwiki-open-src"
@@ -382,6 +503,7 @@ def _run_one_wiki_task(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate static bilingual DeepWiki docs via an ephemeral container.")
     parser.add_argument("--repo-root", type=Path, default=ROOT)
+    parser.add_argument("--prebuilt-snapshots-dir", type=Path, default=None, help="Optional directory containing prebuilt tlmc-<scope> snapshots")
     parser.add_argument("--wiki-root", type=Path, default=ROOT / "docs" / "wiki")
     parser.add_argument("--raw-cache-out", type=Path, default=None, help="Optional temp path to save raw WikiCacheData JSONs")
     parser.add_argument("--from-cache-dir", type=Path, default=None, help="Materialize directly from saved WikiCacheData JSONs without Docker")
@@ -390,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="gemini-3-flash-preview")
     parser.add_argument("--fallback-models", default="gemini-3.1-flash-lite,gpt-6.3-astra")
     parser.add_argument("--embed-model", default="text-embedding-3-small")
-    parser.add_argument("--image", default="ghcr.io/asyncfuncai/deepwiki-open:latest")
+    parser.add_argument("--image", default="tlmc-deepwiki-backend:ephemeral")
     parser.add_argument("--port", type=int, default=18001)
     parser.add_argument("--task-timeout", type=int, default=900)
     parser.add_argument("--concise", action="store_true", help="Use concise mode instead of comprehensive")
@@ -430,9 +552,15 @@ def main(argv: list[str] | None = None) -> int:
     used_local_build = False
 
     try:
-        print(f"Building clean git snapshots in {staging_dir} ...", flush=True)
-        snaps = build_clean_snapshots(args.repo_root, staging_dir / "snapshots", scopes=selected_scopes)
-        emb_cfg, gen_cfg = _write_deepwiki_configs(
+        if args.prebuilt_snapshots_dir:
+            print(f"Using prebuilt clean snapshots from {args.prebuilt_snapshots_dir} ...", flush=True)
+            snaps = {scope: args.prebuilt_snapshots_dir / f"tlmc-{scope}" for scope in selected_scopes}
+            snapshots_mount_src = args.prebuilt_snapshots_dir.resolve()
+        else:
+            print(f"Building clean git snapshots in {staging_dir} ...", flush=True)
+            snaps = build_clean_snapshots(args.repo_root, staging_dir / "snapshots", scopes=selected_scopes)
+            snapshots_mount_src = (staging_dir / "snapshots").resolve()
+        emb_cfg, gen_cfg, clients_init = _write_deepwiki_configs(
             staging_dir / "config",
             embed_model=args.embed_model,
             models=models,
@@ -455,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
                         "PORT=8001",
                         "NODE_ENV=production",
                         "DEEPWIKI_EMBEDDER_TYPE=openai",
+                        "DEEPWIKI_WIKI_PAGE_CONCURRENCY=4",
+                        "DEEPWIKI_WIKI_PAGE_RETRIES=3",
                         f"DEEPWIKI_PUBLIC_LOCAL_REPOS={public_local_repos}",
                     ]
                 )
@@ -476,11 +606,13 @@ def main(argv: list[str] | None = None) -> int:
             "--env-file",
             str(env_file),
             "-v",
-            f"{staging_dir / 'snapshots'}:/snapshots:ro",
+            f"{snapshots_mount_src}:/snapshots:ro",
             "-v",
             f"{emb_cfg}:/app/api/config/embedder.json:ro",
             "-v",
             f"{gen_cfg}:/app/api/config/generator.json:ro",
+            "-v",
+            f"{clients_init}:/app/api/clients/__init__.py:ro",
             "-v",
             f"{adalflow_dir}:/root/.adalflow",
             image_to_run,

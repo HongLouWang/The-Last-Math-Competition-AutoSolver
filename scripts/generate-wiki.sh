@@ -20,3 +20,4 @@ fi
 
 "${PYTHON_BIN}" "${REPO_ROOT}/scripts/wiki/generate_deepwiki.py" --repo-root "${REPO_ROOT}" "$@"
 "${PYTHON_BIN}" "${REPO_ROOT}/scripts/wiki/validate_wiki.py" --wiki-root "${REPO_ROOT}/docs/wiki"
+

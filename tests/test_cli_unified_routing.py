@@ -48,7 +48,9 @@ def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ),
         encoding="utf-8",
     )
-    settings = load_settings(repo_root() / "config.example.json")
+    cfg_src = repo_root() / "config.example.json"
+    (tmp_path / "config.json").write_text(cfg_src.read_text(encoding="utf-8"), encoding="utf-8")
+    settings = load_settings(cfg_src)
     secrets = Secrets.model_validate(json.loads(sk_path.read_text(encoding="utf-8")))
     ctx = AppContext(settings, secrets, eng, rs, None, None)
 

@@ -92,15 +92,31 @@ _SOURCE_EXT_RE = re.compile(
     r"|(?:^|/)(?:Dockerfile|Makefile|LICENSE|\.gitignore|\.dockerignore|\.gitleaks\.toml|\.env\.example)$",
     re.IGNORECASE,
 )
+_DETAILS_BLOCK_RE = re.compile(
+    r"<details>\s*<summary>\s*Relevant source files\s*</summary>[\s\S]*?</details>\s*",
+    re.IGNORECASE,
+)
+_PREFIXED_SRC_RE = re.compile(
+    r"\[(Sources?|Source):\s*([^\[\]\s():]+?)(?::L?(\d+)(?:-L?(\d+))?)?\]\(\)",
+    re.IGNORECASE,
+)
+_STRAY_PARENS_RE = re.compile(r"(\]\([^)\s]+\))\(\)")
 _MD_LINK_RE = re.compile(r"(!?)\[([^\]]+)\]\(([^)]*)\)")
-_SPECIAL_MERMAID_CHARS = set("()[]{}:/@*?<>&|;%")
+_SPECIAL_MERMAID_CHARS = set("()[]{}:/@*?<>&|;%'=")
 
 
 def slugify_page_id(raw_id: str, title: str, index: int) -> str:
-    """Build a deterministic ASCII filename stem like `01-system-overview`."""
-    candidate = re.sub(r"[^a-zA-Z0-9]+", "-", f"{raw_id}-{title}".lower()).strip("-")
-    # Strip redundant leading page-1 / 1 prefixes from DeepWiki page IDs
-    candidate = re.sub(r"^(?:page-)?\d+-", "", candidate).strip("-")
+    """Build a deterministic, non-repetitive ASCII filename stem like `01-system-overview`."""
+    raw_clean = re.sub(r"[^a-zA-Z0-9]+", "-", raw_id.lower()).strip("-")
+    raw_clean = re.sub(r"^(?:page|section|chapter)-\d+-?", "", raw_clean).strip("-")
+    raw_clean = re.sub(r"^\d+-", "", raw_clean).strip("-")
+
+    if raw_clean and re.search(r"[a-z]{3,}", raw_clean) and not re.fullmatch(r"(?:page|section|chapter)(?:-\d+)?", raw_clean):
+        candidate = raw_clean
+    else:
+        candidate = re.sub(r"[^a-zA-Z0-9]+", "-", f"{raw_clean}-{title}".lower()).strip("-")
+        candidate = re.sub(r"^(?:page-)?\d+-", "", candidate).strip("-")
+
     if not candidate or not re.search(r"[a-z]", candidate):
         candidate = f"chapter-{index:02d}"
     candidate = candidate[:64].strip("-")
@@ -120,11 +136,37 @@ def _extract_anchor(raw_path: str) -> tuple[str, str]:
     return base, f"#L{start}"
 
 
+def _clamp_anchor_to_file(target_repo_key: str, repo_rel: str, anchor: str) -> str:
+    """Clamp `#Lstart(-Lend)` line anchors to the real line count of `repo_rel` when available."""
+    if not anchor or not repo_rel:
+        return anchor
+    m = re.fullmatch(r"#L(\d+)(?:-L(\d+))?", anchor)
+    if not m:
+        return anchor
+    repo_root = Path(__file__).resolve().parents[2]
+    repo_dir = repo_root if target_repo_key == "core" else (repo_root / SUBMODULE_SCOPE_DIRS[target_repo_key])
+    fpath = repo_dir / repo_rel
+    if not fpath.is_file():
+        return anchor
+    try:
+        total_lines = max(1, len(fpath.read_text(encoding="utf-8", errors="replace").splitlines()))
+    except OSError:
+        return anchor
+    start = min(max(1, int(m.group(1))), total_lines)
+    if m.group(2) is None:
+        return f"#L{start}"
+    end = min(max(start, int(m.group(2))), total_lines)
+    return f"#L{start}-L{end}" if end > start else f"#L{start}"
+
+
 def resolve_source_url(scope: str, raw_path: str) -> tuple[str, str]:
     """Map a snapshot/repo file path to `(display_path, public_github_url)`."""
     path_no_anchor, anchor = _extract_anchor(raw_path)
     rel = _SNAPSHOT_PREFIX_RE.sub("", path_no_anchor)
-    rel = re.sub(r"^(?:file://)+", "", rel).lstrip("./").lstrip("/")
+    rel = re.sub(r"^(?:file://)+", "", rel)
+    while rel.startswith("./"):
+        rel = rel[2:]
+    rel = rel.lstrip("/")
 
     target_repo_key = scope if scope in REPO_URLS else "core"
     repo_rel = rel
@@ -151,19 +193,64 @@ def resolve_source_url(scope: str, raw_path: str) -> tuple[str, str]:
     base_url = REPO_URLS[target_repo_key].rstrip("/")
     if not repo_rel:
         return display_rel or target_repo_key, base_url
+    anchor = _clamp_anchor_to_file(target_repo_key, repo_rel, anchor)
     return f"{display_rel}{anchor}", f"{base_url}/blob/main/{repo_rel}{anchor}"
 
 
 def _looks_like_source_path(candidate: str) -> bool:
     base, _ = _extract_anchor(candidate)
-    base = _SNAPSHOT_PREFIX_RE.sub("", base).lstrip("./").lstrip("/")
+    base = _SNAPSHOT_PREFIX_RE.sub("", base)
+    while base.startswith("./"):
+        base = base[2:]
+    base = base.lstrip("/")
     if not base or " " in base or base.startswith(("http://", "https://", "mailto:", "#")):
         return False
     return bool(_SOURCE_EXT_RE.search(base))
 
 
-def rewrite_source_citations(markdown_text: str, scope: str) -> str:
+_REPO_TRACKED_INDEX: dict[str, dict[str, str]] = {}
+
+
+def _basename_map_for_repo(repo_key: str) -> dict[str, str]:
+    """Build a cached unique-or-preferred `basename -> rel_path` index for `repo_key`."""
+    if repo_key in _REPO_TRACKED_INDEX:
+        return _REPO_TRACKED_INDEX[repo_key]
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[2]
+    repo_dir = repo_root if repo_key == "core" else (repo_root / SUBMODULE_SCOPE_DIRS[repo_key])
+    mapping: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    if (repo_dir / ".git").exists():
+        try:
+            out = subprocess.check_output(["git", "-C", str(repo_dir), "ls-files"], text=True)
+            for rel in out.splitlines():
+                rel = rel.strip()
+                if not rel:
+                    continue
+                bname = rel.rsplit("/", 1)[-1]
+                counts[bname] = counts.get(bname, 0) + 1
+                # Prefer non-test paths when basenames collide
+                if bname not in mapping or ("test" in mapping[bname] and "test" not in rel):
+                    mapping[bname] = rel
+        except Exception:  # noqa: BLE001
+            pass
+    _REPO_TRACKED_INDEX[repo_key] = mapping
+    return mapping
+
+
+def rewrite_source_citations(markdown_text: str, scope: str, file_paths: list[str] | None = None) -> str:
     """Rewrite DeepWiki source file links outside fenced code blocks to GitHub blob URLs."""
+    markdown_text = re.sub(r"</?instruction>", "", markdown_text, flags=re.IGNORECASE)
+    by_basename: dict[str, str] = {}
+    if scope in REPO_URLS:
+        by_basename.update(_basename_map_for_repo(scope))
+    for fp in file_paths or []:
+        base_fp, _ = _extract_anchor(fp)
+        bname = base_fp.rsplit("/", 1)[-1]
+        if bname:
+            by_basename[bname] = base_fp
+
     out_lines: list[str] = []
     in_fence = False
     fence_marker = ""
@@ -186,11 +273,21 @@ def rewrite_source_citations(markdown_text: str, scope: str) -> str:
             out_lines.append(line)
             continue
 
+        def _replace_prefixed(m: re.Match[str]) -> str:
+            prefix, token, s_ln, e_ln = m.group(1), m.group(2), m.group(3), m.group(4)
+            resolved_token = token if "/" in token else by_basename.get(token, token)
+            if not _looks_like_source_path(resolved_token):
+                return m.group(0)
+            suffix = f":{s_ln}-{e_ln}" if (s_ln and e_ln) else (f":{s_ln}" if s_ln else "")
+            disp, gh_url = resolve_source_url(scope, f"{resolved_token}{suffix}")
+            return f"{prefix}: [`{disp}`]({gh_url})"
+
+        line = _PREFIXED_SRC_RE.sub(_replace_prefixed, line)
+
         def _replace_link(match: re.Match[str]) -> str:
             bang, label, target = match.group(1), match.group(2), match.group(3).strip()
             if bang == "!":
                 return match.group(0)
-            # Keep valid external HTTP links (unless somehow pointing to /snapshots/) and local wiki .md links
             if target.startswith(("http://", "https://")) and "/snapshots/" not in target:
                 return match.group(0)
             if target.startswith("#"):
@@ -202,16 +299,20 @@ def rewrite_source_citations(markdown_text: str, scope: str) -> str:
                     return match.group(0)
 
             probe = target if (target and not target.startswith("()")) else label
-            if target.startswith(("file://", "/snapshots/")) or (not target and _looks_like_source_path(label)):
+            probe_base, probe_anchor = _extract_anchor(probe)
+            if "/" not in probe_base and probe_base in by_basename:
+                probe = f"{by_basename[probe_base]}{probe_anchor}"
+
+            if target.startswith(("file://", "/snapshots/")) or (not target and _looks_like_source_path(probe)):
                 _, gh_url = resolve_source_url(scope, probe)
                 return f"[{label}]({gh_url})"
-            if target and _looks_like_source_path(target) and not target.startswith(("./", "../")):
-                _, gh_url = resolve_source_url(scope, target)
+            if target and _looks_like_source_path(probe) and not target.startswith(("./", "../")):
+                _, gh_url = resolve_source_url(scope, probe)
                 return f"[{label}]({gh_url})"
             return match.group(0)
 
         rewritten = _MD_LINK_RE.sub(_replace_link, line)
-        # Ensure no raw /snapshots/ strings survive in prose
+        rewritten = _STRAY_PARENS_RE.sub(r"\1", rewritten)
         rewritten = re.sub(r"/snapshots/(?:tlmc-)?[a-z0-9-]+/", "", rewritten)
         out_lines.append(rewritten)
 
@@ -220,11 +321,27 @@ def rewrite_source_citations(markdown_text: str, scope: str) -> str:
 
 def _quote_mermaid_node_shapes(line: str) -> str:
     stripped = line.strip()
-    if not stripped or stripped.startswith(("%%", "subgraph ", "end", "classDef ", "class ", "style ", "linkStyle ", "direction ", "participant ", "actor ", "Note ", "note ", "loop ", "alt ", "else", "opt ", "par ", "rect ")):
+    m_seq_note = re.match(
+        r"^(\s*)Note\s+(?:right|left|over)\s+(?:of\s+)?([A-Za-z0-9_.-]+)\s*:\s*(.+)$",
+        line,
+        flags=re.IGNORECASE,
+    )
+    if m_seq_note:
+        indent, target_id, note_txt = m_seq_note.groups()
+        safe_note = note_txt.strip().replace('"', "'")
+        return f'{indent}{target_id} -.-> {target_id}_note["{safe_note}"]'
+    if not stripped or stripped.startswith(("%%", "subgraph ", "end", "classDef ", "class ", "style ", "linkStyle ", "direction ", "participant ", "actor ", "loop ", "alt ", "else", "opt ", "par ", "rect ")):
         return line
 
-    # Normalize HTML line breaks inside Mermaid lines first
+    # Normalize HTML line breaks and invalid sequenceDiagram arrows inside flowcharts
     line = re.sub(r"<br\s*/?>", "<br/>", line, flags=re.IGNORECASE)
+    line = re.sub(r"-->>\|([^|]+)\|", r"-.->|\1|", line)
+    m_colon_edge = re.match(r"^(\s*[A-Za-z0-9_.-]+\s*)-->>\s*([A-Za-z0-9_.-]+)\s*:\s*(.+)$", line)
+    if m_colon_edge:
+        lbl = m_colon_edge.group(3).strip().replace('"', "'")
+        line = f'{m_colon_edge.group(1)}-. "{lbl}" .-> {m_colon_edge.group(2)}'
+    else:
+        line = line.replace("-->>", "-.->")
 
     # Match node definitions like ID([label]), ID[[label]], ID[(label)], ID((label)), ID[label], ID{label}, ID(label)
     shape_patterns: list[tuple[re.Pattern[str], str, str]] = [
@@ -245,7 +362,7 @@ def _quote_mermaid_node_shapes(line: str) -> str:
             inner = m.group(2).strip()
             if (inner.startswith('"') and inner.endswith('"')) or (inner.startswith("`") and inner.endswith("`")):
                 return m.group(0)
-            if o in {"[", "{"} and inner.startswith(("(", "[", "{", "/")):
+            if o in {"[", "{", "("} and inner.startswith(("(", "[", "{", "/")):
                 return m.group(0)
             if any(ch in _SPECIAL_MERMAID_CHARS for ch in inner) or "<br/>" in inner:
                 safe_inner = inner.replace('"', "'").replace("`", "'")
@@ -257,33 +374,177 @@ def _quote_mermaid_node_shapes(line: str) -> str:
     return line
 
 
+_BARE_MERMAID_HEADER_RE = re.compile(
+    r"^(?:(?:flowchart|graph)\s+(?:TD|TB|BT|RL|LR)|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram)\s*;?\s*$"
+)
+_MERMAID_CONTINUATION_RE = re.compile(
+    r"^(?:%%|subgraph\b|end\b|direction\b|classDef\b|class\b|style\b|linkStyle\b|"
+    r"autonumber\b|participant\b|actor\b|Note\b|note\b|loop\b|alt\b|else\b|opt\b|par\b|and\b|critical\b|break\b|rect\b|activate\b|deactivate\b|"
+    r"state\b|namespace\b|"
+    r"[A-Za-z0-9_.\"-]+\s*(?:-->|---|-\.-|==>|-->>|->>|--x|->x|--\)|-\)|<-->|\|\|--|\}o--|\}\|--)!?"
+    r"|[A-Za-z0-9_.-]+(?:\[|\(|\{)|\s{2,}\S)"
+)
+
+
+def _auto_fence_bare_mermaid(markdown_text: str) -> str:
+    """Wrap bare unfenced Mermaid diagrams emitted by LLMs in ```mermaid ... ``` fences."""
+    lines = markdown_text.splitlines()
+    out: list[str] = []
+    in_fence = False
+    fence_marker = ""
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        fmatch = re.match(r"^(`{3,}|~{3,})", line.lstrip())
+        if fmatch:
+            ticks = fmatch.group(1)[0] * len(fmatch.group(1))
+            if not in_fence:
+                in_fence = True
+                fence_marker = ticks
+            elif line.lstrip().startswith(fence_marker):
+                in_fence = False
+                fence_marker = ""
+            out.append(line)
+            i += 1
+            continue
+
+        if not in_fence and _BARE_MERMAID_HEADER_RE.match(stripped):
+            block: list[str] = [stripped]
+            j = i + 1
+            while j < n:
+                cand = lines[j]
+                cstrip = cand.strip()
+                if not cstrip:
+                    # Look ahead past blank lines inside a diagram (e.g. sequenceDiagram sections)
+                    k = j + 1
+                    while k < n and not lines[k].strip():
+                        k += 1
+                    if k < n and _MERMAID_CONTINUATION_RE.match(lines[k]):
+                        block.append("")
+                        j += 1
+                        continue
+                    break
+                if (
+                    cstrip.startswith(("Sources:", "Source:", "#", "```", "~~~", "<details", "</details", "| "))
+                    and not cand.startswith("  ")
+                ):
+                    break
+                if _MERMAID_CONTINUATION_RE.match(cand) or _MERMAID_CONTINUATION_RE.match(cstrip):
+                    block.append(cand)
+                    j += 1
+                    continue
+                break
+
+            if len(block) >= 2:
+                out.append("```mermaid")
+                out.extend(block)
+                out.append("```")
+                i = j
+                continue
+
+        out.append(line)
+        i += 1
+
+    return "\n".join(out) + ("\n" if markdown_text.endswith("\n") else "")
+
+
+_SEQ_MSG_RE = re.compile(
+    r"^(\s*)([A-Za-z0-9_.\"-]+)\s*(--?>?>|--?[x)])([+-]?)([A-Za-z0-9_.\"-]+)\s*:(.*)$"
+)
+
+
+def _sanitize_sequence_diagram(block_lines: list[str]) -> list[str]:
+    """Prevent `Trying to inactivate an inactive participant` errors in sequenceDiagram blocks."""
+    active_counts: dict[str, int] = {}
+    cleaned: list[str] = []
+
+    for raw in block_lines:
+        line = re.sub(r"<br\s*/?>", "<br/>", raw, flags=re.IGNORECASE)
+        s = line.strip()
+        if s.startswith("</") and s.endswith(">"):
+            continue
+        m_act = re.match(r"^\s*activate\s+([A-Za-z0-9_.\"-]+)\s*$", line)
+        if m_act:
+            p = m_act.group(1)
+            active_counts[p] = active_counts.get(p, 0) + 1
+            cleaned.append(line)
+            continue
+        m_deact = re.match(r"^\s*deactivate\s+([A-Za-z0-9_.\"-]+)\s*$", line)
+        if m_deact:
+            p = m_deact.group(1)
+            if active_counts.get(p, 0) > 0:
+                active_counts[p] -= 1
+                cleaned.append(line)
+            continue
+
+        m_msg = _SEQ_MSG_RE.match(line)
+        if m_msg:
+            indent, src, arrow, mod, dst, rest = m_msg.groups()
+            if mod == "+":
+                active_counts[dst] = active_counts.get(dst, 0) + 1
+                cleaned.append(f"{indent}{src}{arrow}+{dst}:{rest}")
+            elif mod == "-":
+                if active_counts.get(src, 0) > 0:
+                    active_counts[src] -= 1
+                    cleaned.append(f"{indent}{src}{arrow}-{dst}:{rest}")
+                else:
+                    # Unmatched deactivation on sender (LLM often meant target or already closed)
+                    cleaned.append(f"{indent}{src}{arrow}{dst}:{rest}")
+                    if active_counts.get(dst, 0) > 0:
+                        active_counts[dst] -= 1
+                        cleaned.append(f"{indent}deactivate {dst}")
+            else:
+                cleaned.append(line)
+            continue
+
+        cleaned.append(line)
+
+    return cleaned
+
+
 def sanitize_mermaid_blocks(markdown_text: str) -> str:
-    """Normalize `<br/>` and quote hazardous unquoted node labels inside ```mermaid fences."""
+    """Auto-fence bare Mermaid diagrams, normalize `<br/>`, and fix flowchart/sequence syntax."""
+    markdown_text = re.sub(r"</?instruction>", "", markdown_text, flags=re.IGNORECASE)
+    markdown_text = _auto_fence_bare_mermaid(markdown_text)
     lines = markdown_text.splitlines()
     out: list[str] = []
     in_mermaid = False
-    diagram_kind = ""
+    mermaid_buf: list[str] = []
 
     for line in lines:
         stripped = line.strip()
         if not in_mermaid and re.match(r"^```mermaid\s*$", stripped):
             in_mermaid = True
-            diagram_kind = ""
-            out.append("```mermaid")
+            mermaid_buf = []
             continue
         if in_mermaid and stripped == "```":
             in_mermaid = False
             diagram_kind = ""
+            for bline in mermaid_buf:
+                bs = bline.strip()
+                if bs and not bs.startswith("%%"):
+                    diagram_kind = bs.split()[0]
+                    break
+            out.append("```mermaid")
+            if diagram_kind in {"flowchart", "graph"}:
+                for bline in mermaid_buf:
+                    if bline.strip().startswith("</") and bline.strip().endswith(">"):
+                        continue
+                    out.append(_quote_mermaid_node_shapes(bline))
+            elif diagram_kind == "sequenceDiagram":
+                out.extend(_sanitize_sequence_diagram(mermaid_buf))
+            else:
+                for bline in mermaid_buf:
+                    out.append(re.sub(r"<br\s*/?>", "<br/>", bline, flags=re.IGNORECASE))
             out.append("```")
+            mermaid_buf = []
             continue
 
         if in_mermaid:
-            if not diagram_kind and stripped and not stripped.startswith("%%"):
-                diagram_kind = stripped.split()[0]
-            if diagram_kind in {"flowchart", "graph"}:
-                out.append(_quote_mermaid_node_shapes(line))
-            else:
-                out.append(re.sub(r"<br\s*/?>", "<br/>", line, flags=re.IGNORECASE))
+            mermaid_buf.append(line)
         else:
             out.append(line)
 
@@ -347,6 +608,40 @@ def _strip_leading_duplicate_h1(body: str, title: str) -> str:
     return body.strip()
 
 
+def _strip_adjacent_orphan_fences(markdown_text: str) -> str:
+    """Remove stray duplicate bare ``` lines emitted right after closing a code block."""
+    lines = markdown_text.splitlines()
+    out: list[str] = []
+    in_fence = False
+    fence_marker = ""
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        fmatch = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+        if fmatch:
+            ticks = fmatch.group(1)[0] * len(fmatch.group(1))
+            lang = fmatch.group(2).strip()
+            if not in_fence:
+                # If a bare ``` appears immediately after we just closed a fence (or has no matching closer at EOF), drop it
+                if not lang:
+                    prev_non_empty = next((p.strip() for p in reversed(out) if p.strip()), "")
+                    remaining_fences = sum(
+                        1 for rem in lines[idx + 1 :] if re.match(r"^(`{3,}|~{3,})", rem.strip())
+                    )
+                    if prev_non_empty in ("```", "~~~") or remaining_fences == 0:
+                        continue
+                in_fence = True
+                fence_marker = ticks
+            elif stripped.startswith(fence_marker) and not lang:
+                in_fence = False
+                fence_marker = ""
+        out.append(line)
+
+    if in_fence:
+        out.append(fence_marker)
+    return "\n".join(out) + ("\n" if markdown_text.endswith("\n") else "")
+
+
 def materialize_scope_wiki(
     wiki_root: Path,
     scope: str,
@@ -390,9 +685,11 @@ def materialize_scope_wiki(
         safe_yaml_title = title.replace("\\", "\\\\").replace('"', '\\"')
         slug = slug_by_id[pid]
 
-        raw_content = str(page.get("content") or "").strip()
+        file_paths = [str(fp).strip() for fp in (page.get("filePaths") or []) if str(fp).strip()]
+        raw_content = _DETAILS_BLOCK_RE.sub("", str(page.get("content") or "")).strip()
         body = _strip_leading_duplicate_h1(raw_content, title)
-        body = rewrite_source_citations(body, scope)
+        body = _strip_adjacent_orphan_fences(body)
+        body = rewrite_source_citations(body, scope, file_paths=file_paths)
         body = sanitize_mermaid_blocks(body)
 
         parts: list[str] = [
@@ -404,8 +701,6 @@ def materialize_scope_wiki(
             f"# {title}",
             "",
         ]
-
-        file_paths = [str(fp).strip() for fp in (page.get("filePaths") or []) if str(fp).strip()]
         if file_paths:
             parts.extend(
                 [

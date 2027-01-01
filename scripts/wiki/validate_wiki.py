@@ -21,7 +21,11 @@ SECRET_PATTERNS = (
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
 )
-PLACEHOLDER_RE = re.compile(r"\b(?:TBD|FIXME)\b|(?<!`)\bTODO\b(?!`)")
+PLACEHOLDER_RE = re.compile(r"(?<!`)\b(?:TBD|TODO|FIXME)\b(?!`)")
+SNAPSHOT_LEAK_RE = re.compile(r"/snapshots/[A-Za-z0-9_.-]+")
+BARE_MERMAID_RE = re.compile(
+    r"^(?:(?:flowchart|graph)\s+(?:TD|TB|BT|RL|LR)|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram)\s*;?\s*$"
+)
 MD_LINK_RE = re.compile(r"(!?)\[([^\]]+)\]\(([^)]*)\)")
 SUPPORTED_MERMAID_TYPES = {
     "flowchart",
@@ -54,8 +58,8 @@ def _validate_markdown_file(md_path: Path, wiki_root: Path) -> list[str]:
         if pat.search(text):
             errors.append(f"{rel_name}: potential secret token matched {pat.pattern}")
 
-    if "/snapshots/" in text:
-        errors.append(f"{rel_name}: leaked container path /snapshots/")
+    if SNAPSHOT_LEAK_RE.search(text):
+        errors.append(f"{rel_name}: leaked container path matching /snapshots/<dir>")
 
     in_fence = False
     fence_marker = ""
@@ -91,6 +95,9 @@ def _validate_markdown_file(md_path: Path, wiki_root: Path) -> list[str]:
 
         if PLACEHOLDER_RE.search(line):
             errors.append(f"{rel_name}:{lineno}: contains placeholder token (TBD/TODO/FIXME)")
+
+        if BARE_MERMAID_RE.match(line.strip()):
+            errors.append(f"{rel_name}:{lineno}: bare unfenced mermaid diagram header '{line.strip()}'")
 
         for lmatch in MD_LINK_RE.finditer(line):
             target = lmatch.group(3).strip()

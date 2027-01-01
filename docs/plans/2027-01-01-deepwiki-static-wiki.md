@@ -208,3 +208,4 @@ git commit -m "feat(wiki): add secret-free DeepWiki-Open generation and validati
 - [ ] **Step 2: Push `main` to `HongLouWang/The-Last-Math-Competition-AutoSolver`**
 - [ ] **Step 3: Watch GitHub Actions runs across all 4 repositories (`CI` + `Wiki Pages`) to completion (`conclusion == "success"`)**
 - [ ] **Step 4: Probe live GitHub Pages URLs (`/`, `/zh/`, `/fullstack/`, `/zh/fullstack/`, `/core/`, `/dashboard-server/`, `/dashboard-frontend/`, `/terminal/`) for `HTTP 200` and verify dev server cleanliness**
+

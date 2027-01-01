@@ -1,6 +1,6 @@
 # TLMC AutoSolver (`tlmc`)
 
-[中文版](./README.zh-CN.md)
+[中文版](./README.zh-CN.md) | [Architecture Wiki (GitHub Pages)](https://honglouwang.github.io/The-Last-Math-Competition-AutoSolver/) | [In-Repo Wiki (`docs/wiki/`)](./docs/wiki/index.md)
 
 An **unofficial** autonomous proving, deterministic verification, and independent review pipeline for
 [The Last Math Competition](https://github.com/RSI-Labs/The-Last-Math-Competition).
@@ -163,6 +163,7 @@ Initialize optional monitoring & control clients with `git submodule update --in
 
 ## Documentation
 
+- **[Project Architecture Wiki (DeepWiki)](https://honglouwang.github.io/The-Last-Math-Competition-AutoSolver/)** ([中文](https://honglouwang.github.io/The-Last-Math-Competition-AutoSolver/zh/) | [In-Repo Markdown](docs/wiki/index.md)) — Interactive Mermaid diagrams and source-linked chapters covering the unified Full-Stack topology, Core Engine (`tlmc`), Dashboard Server (`/mcp`), Web Frontend, and Terminal TUI.
 - [Operations & Unified AI Routing Guide](docs/operations.md) ([中文](docs/operations.zh-CN.md)) — Docker deployment, supervisord control, environment variables, 4-layer AI routing (`provider`/`account`/`profile`/`role`), 6-rate model pricing, GitHub pool, PR rework, and Redis control channel.
 - [Threat Model & Safety](docs/threat-model.md) ([中文](docs/threat-model.zh-CN.md)) — Prompt injection boundaries, sandbox isolation, and submission safeguards.
 - [Design Specifications](docs/design/README.md) ([中文](docs/design/README.zh-CN.md)) — Core pipeline architecture, unified 4-layer AI routing & 6-rate costing spec, PR rework, and Dashboard v2 design docs.

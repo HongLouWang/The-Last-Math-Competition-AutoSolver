@@ -1,0 +1,21 @@
+{
+  "name": "tlmc-autosolver-wiki",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bilingual DeepWiki architecture & codebase documentation site for TLMC AutoSolver",
+  "scripts": {
+    "docs:dev": "vitepress dev .",
+    "docs:build": "vitepress build .",
+    "docs:preview": "vitepress preview .",
+    "build": "vitepress build ."
+  },
+  "devDependencies": {
+    "@braintree/sanitize-url": "^7.1.1",
+    "dayjs": "^1.11.13",
+    "mermaid": "^11.4.1",
+    "vitepress": "^1.6.3",
+    "vitepress-plugin-mermaid": "^2.0.17"
+  }
+}
+
